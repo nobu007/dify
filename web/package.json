@@ -24,7 +24,8 @@
     "test:watch": "jest --watch",
     "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build",
-    "preinstall": "npx only-allow pnpm"
+    "preinstall": "npx only-allow pnpm",
+    "sec:allow-scripts": "npx @lavamoat/allow-scripts auto"
   },
   "dependencies": {
     "@babel/runtime": "^7.22.3",

@@ -4,7 +4,7 @@
   "description": "This is the Node.js SDK for the Dify.AI API, which allows you to easily integrate Dify.AI into your Node.js applications.",
   "main": "index.js",
   "type": "module",
-  "types":"index.d.ts",
+  "types": "index.d.ts",
   "keywords": [
     "Dify",
     "Dify.AI",
@@ -16,7 +16,8 @@
   ],
   "license": "MIT",
   "scripts": {
-    "test": "jest"
+    "test": "jest",
+    "sec:allow-scripts": "npx @lavamoat/allow-scripts auto"
   },
   "jest": {
     "transform": {
