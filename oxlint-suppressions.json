@@ -406,11 +406,6 @@
       "count": 1
     }
   },
-  "web/app/components/app/app-publisher/__tests__/suggested-action.browser.spec.tsx": {
-    "react/button-has-type": {
-      "count": 6
-    }
-  },
   "web/app/components/app/app-publisher/built-in-publisher/summary-section.tsx": {
     "react/no-object-type-as-default-prop": {
       "count": 1
@@ -518,11 +513,6 @@
   "web/app/components/app/configuration/config/index.tsx": {
     "react/jsx-no-useless-fragment": {
       "count": 1
-    }
-  },
-  "web/app/components/app/configuration/dataset-config/params-config/__tests__/weighted-score.browser.spec.tsx": {
-    "react/button-has-type": {
-      "count": 2
     }
   },
   "web/app/components/app/configuration/dataset-config/params-config/config-content.tsx": {
@@ -637,11 +627,6 @@
   },
   "web/app/components/app/configuration/prompt-value-panel/index.tsx": {
     "react/preserve-manual-memoization": {
-      "count": 1
-    }
-  },
-  "web/app/components/app/configuration/tools/__tests__/external-data-tool-loading.spec.tsx": {
-    "react/button-has-type": {
       "count": 1
     }
   },
@@ -1838,9 +1823,6 @@
   },
   "web/app/components/billing/pricing/__tests__/dialog.spec.tsx": {
     "eslint-react/use-state": {
-      "count": 2
-    },
-    "react/button-has-type": {
       "count": 2
     },
     "typescript/no-misused-promises": {
@@ -3149,11 +3131,6 @@
       "count": 1
     }
   },
-  "web/app/components/plugins/marketplace/home/__tests__/home-search.spec.tsx": {
-    "react/button-has-type": {
-      "count": 2
-    }
-  },
   "web/app/components/plugins/marketplace/home/__tests__/use-banner-viewability.spec.ts": {
     "react/refs": {
       "count": 1
@@ -3439,16 +3416,6 @@
       "count": 1
     }
   },
-  "web/app/components/plugins/plugin-page/__tests__/context-provider.spec.tsx": {
-    "react/button-has-type": {
-      "count": 2
-    }
-  },
-  "web/app/components/plugins/plugin-page/__tests__/plugins-panel.spec.tsx": {
-    "react/button-has-type": {
-      "count": 4
-    }
-  },
   "web/app/components/plugins/plugin-page/category-marketplace-panel.tsx": {
     "react/no-object-type-as-default-prop": {
       "count": 1
@@ -3493,9 +3460,6 @@
     }
   },
   "web/app/components/plugins/update-plugin/__tests__/github-update-dialog.spec.tsx": {
-    "react/button-has-type": {
-      "count": 2
-    },
     "typescript/no-misused-promises": {
       "count": 1
     }
