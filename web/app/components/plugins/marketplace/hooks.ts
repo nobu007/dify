@@ -1,177 +1,73 @@
-import {
-  useCallback,
-  useEffect,
-  useState,
-} from 'react'
-import { useTranslation } from 'react-i18next'
-import { useDebounceFn } from 'ahooks'
 import type {
-  Plugin,
-} from '../types'
-import type {
+  CollectionPluginsResponse,
   CollectionsAndPluginsSearchParams,
-  MarketplaceCollection,
-  PluginsSearchParams,
-} from './types'
-import {
-  getFormattedPlugin,
-  getMarketplaceCollectionsAndPlugins,
-} from './utils'
-import i18n from '@/i18n/i18next-config'
-import {
-  useMutationPluginsFromMarketplace,
-} from '@/service/use-plugins'
+} from '@dify/contracts/marketplace'
+import { skipToken, useQuery } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
+import { marketplaceQuery } from '@/service/marketplace'
+import { MARKETPLACE_CONTAINER_ID, SCROLL_BOTTOM_THRESHOLD } from './constants'
+import { toListPlugin, toPluginCard } from './plugin-card-adapter'
 
-export const useMarketplaceCollectionsAndPlugins = () => {
-  const [isLoading, setIsLoading] = useState(false)
-  const [isSuccess, setIsSuccess] = useState(false)
-  const [marketplaceCollections, setMarketplaceCollections] = useState<MarketplaceCollection[]>()
-  const [marketplaceCollectionPluginsMap, setMarketplaceCollectionPluginsMap] = useState<Record<string, Plugin[]>>()
+const selectCollectionListPlugins = (response: CollectionPluginsResponse) =>
+  (response.data?.plugins || []).map((plugin) => toListPlugin(toPluginCard(plugin)))
 
-  const queryMarketplaceCollectionsAndPlugins = useCallback(async (query?: CollectionsAndPluginsSearchParams) => {
-    try {
-      setIsLoading(true)
-      setIsSuccess(false)
-      const { marketplaceCollections, marketplaceCollectionPluginsMap } = await getMarketplaceCollectionsAndPlugins(query)
-      setIsLoading(false)
-      setIsSuccess(true)
-      setMarketplaceCollections(marketplaceCollections)
-      setMarketplaceCollectionPluginsMap(marketplaceCollectionPluginsMap)
-    }
-    // eslint-disable-next-line unused-imports/no-unused-vars
-    catch (e) {
-      setIsLoading(false)
-      setIsSuccess(false)
-    }
-  }, [])
+export const useMarketplacePluginsByCollectionId = (
+  collectionId?: string,
+  query?: CollectionsAndPluginsSearchParams,
+) => {
+  const { data, isFetching, isSuccess, isPending } = useQuery(
+    marketplaceQuery.collectionPlugins.queryOptions({
+      input: collectionId ? { params: { collectionId }, body: query ?? {} } : skipToken,
+      select: selectCollectionListPlugins,
+      staleTime: 1000 * 60 * 5,
+      gcTime: 1000 * 60 * 10,
+      retry: false,
+    }),
+  )
 
   return {
-    marketplaceCollections,
-    setMarketplaceCollections,
-    marketplaceCollectionPluginsMap,
-    setMarketplaceCollectionPluginsMap,
-    queryMarketplaceCollectionsAndPlugins,
-    isLoading,
+    plugins: data || [],
+    isLoading: !!collectionId && (isPending || (isFetching && !data)),
     isSuccess,
-  }
-}
-
-export const useMarketplacePlugins = () => {
-  const {
-    data,
-    mutateAsync,
-    reset,
-    isPending,
-  } = useMutationPluginsFromMarketplace()
-
-  const [prevPlugins, setPrevPlugins] = useState<Plugin[] | undefined>()
-  const resetPlugins = useCallback(() => {
-    reset()
-    setPrevPlugins(undefined)
-  }, [reset])
-  const handleUpdatePlugins = useCallback((pluginsSearchParams: PluginsSearchParams) => {
-    mutateAsync(pluginsSearchParams).then((res) => {
-      const currentPage = pluginsSearchParams.page || 1
-      const resPlugins = res.data.bundles || res.data.plugins
-      if (currentPage > 1) {
-        setPrevPlugins(prevPlugins => [...(prevPlugins || []), ...resPlugins.map((plugin) => {
-          return getFormattedPlugin(plugin)
-        })])
-      }
-      else {
-        setPrevPlugins(resPlugins.map((plugin) => {
-          return getFormattedPlugin(plugin)
-        }))
-      }
-    })
-  }, [mutateAsync])
-  const queryPlugins = useCallback((pluginsSearchParams: PluginsSearchParams) => {
-    handleUpdatePlugins(pluginsSearchParams)
-  }, [handleUpdatePlugins])
-
-  const { run: queryPluginsWithDebounced, cancel: cancelQueryPluginsWithDebounced } = useDebounceFn((pluginsSearchParams: PluginsSearchParams) => {
-    handleUpdatePlugins(pluginsSearchParams)
-  }, {
-    wait: 500,
-  })
-
-  return {
-    plugins: prevPlugins,
-    total: data?.data?.total,
-    resetPlugins,
-    queryPlugins,
-    queryPluginsWithDebounced,
-    cancelQueryPluginsWithDebounced,
-    isLoading: isPending,
-  }
-}
-
-export const useMixedTranslation = (localeFromOuter?: string) => {
-  let t = useTranslation().t
-
-  if (localeFromOuter)
-    t = i18n.getFixedT(localeFromOuter)
-
-  return {
-    t,
   }
 }
 
 export const useMarketplaceContainerScroll = (
   callback: () => void,
-  scrollContainerId = 'marketplace-container',
+  scrollContainerId = MARKETPLACE_CONTAINER_ID,
 ) => {
-  const container = document.getElementById(scrollContainerId)
-
-  const handleScroll = useCallback((e: Event) => {
-    const target = e.target as HTMLDivElement
-    const {
-      scrollTop,
-      scrollHeight,
-      clientHeight,
-    } = target
-    if (scrollTop + clientHeight >= scrollHeight - 5 && scrollTop > 0)
-      callback()
-  }, [callback])
+  // The callback closes over isFetching, so its identity flips on every fetch
+  // boundary. Re-subscribing on each flip dropped the scroll events in that
+  // window; a ref keeps one listener for the container's lifetime.
+  const callbackRef = useRef(callback)
+  callbackRef.current = callback
 
   useEffect(() => {
-    if (container)
-      container.addEventListener('scroll', handleScroll)
+    const container = document.getElementById(scrollContainerId)
+    if (!container) return
+
+    // scrollTop/scrollHeight/clientHeight force a synchronous layout, so
+    // measuring per scroll event janks the scroll. Worse, every threshold hit
+    // calls fetchNextPage, which defaults to cancelRefetch: true — a burst
+    // aborts and restarts the in-flight page request, and the backend counts
+    // those aborts against its search circuit breaker. One measurement per
+    // frame is both smoother and quieter on the wire.
+    let frame = 0
+    const handleScroll = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        const { scrollTop, scrollHeight, clientHeight } = container
+        if (scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - SCROLL_BOTTOM_THRESHOLD)
+          callbackRef.current()
+      })
+    }
+
+    container.addEventListener('scroll', handleScroll, { passive: true })
 
     return () => {
-      if (container)
-        container.removeEventListener('scroll', handleScroll)
+      if (frame) cancelAnimationFrame(frame)
+      container.removeEventListener('scroll', handleScroll)
     }
-  }, [container, handleScroll])
-}
-
-export const useSearchBoxAutoAnimate = (searchBoxAutoAnimate?: boolean) => {
-  const [searchBoxCanAnimate, setSearchBoxCanAnimate] = useState(true)
-
-  const handleSearchBoxCanAnimateChange = useCallback(() => {
-    if (!searchBoxAutoAnimate) {
-      const clientWidth = document.documentElement.clientWidth
-
-      if (clientWidth < 1400)
-        setSearchBoxCanAnimate(false)
-      else
-        setSearchBoxCanAnimate(true)
-    }
-  }, [searchBoxAutoAnimate])
-
-  useEffect(() => {
-    handleSearchBoxCanAnimateChange()
-  }, [handleSearchBoxCanAnimateChange])
-
-  useEffect(() => {
-    window.addEventListener('resize', handleSearchBoxCanAnimateChange)
-
-    return () => {
-      window.removeEventListener('resize', handleSearchBoxCanAnimateChange)
-    }
-  }, [handleSearchBoxCanAnimateChange])
-
-  return {
-    searchBoxCanAnimate,
-  }
+  }, [scrollContainerId])
 }

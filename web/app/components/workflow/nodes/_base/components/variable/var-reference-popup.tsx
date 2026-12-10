@@ -1,65 +1,80 @@
 'use client'
-import type { FC } from 'react'
-import React from 'react'
-import { useTranslation } from 'react-i18next'
-import { useContext } from 'use-context-selector'
-import VarReferenceVars from './var-reference-vars'
+
+import type { RefObject } from 'react'
 import type { NodeOutPutVar, ValueSelector, Var } from '@/app/components/workflow/types'
+import { useAtomValue } from 'jotai'
+import { memo } from 'react'
+import { useTranslation } from 'react-i18next'
 import ListEmpty from '@/app/components/base/list-empty'
-import { LanguagesSupported } from '@/i18n/language'
-import I18n from '@/context/i18n'
+import { editorResourceKindAtom } from '@/app/components/workflow/editor-resource/state'
+import { useStore } from '@/app/components/workflow/store/workflow'
+import VarReferenceVars from './var-reference-vars'
 
 type Props = {
+  searchInputRef?: RefObject<HTMLInputElement | null>
   vars: NodeOutPutVar[]
   popupFor?: 'assigned' | 'toAssigned'
   onChange: (value: ValueSelector, varDetail: Var) => void
   itemWidth?: number
   isSupportFileVar?: boolean
+  preferSchemaType?: boolean
 }
-const VarReferencePopup: FC<Props> = ({
+const VarReferencePopup = ({
+  searchInputRef,
   vars,
   popupFor,
   onChange,
   itemWidth,
   isSupportFileVar = true,
-}) => {
-  const { t } = useTranslation()
-  const { locale } = useContext(I18n)
+  preferSchemaType,
+}: Props) => {
+  const { t } = useTranslation(['workflow'] as const)
+  const resourceKind = useAtomValue(editorResourceKindAtom)
+  const showManageRagInputFields = resourceKind === 'knowledge-pipeline'
+  const setShowInputFieldPanel = useStore((s) => s.setShowInputFieldPanel)
+
   // max-h-[300px] overflow-y-auto todo: use portal to handle long list
   return (
-    <div className='space-y-1 rounded-lg border border-components-panel-border bg-components-panel-bg p-1 shadow-lg' style={{
-      width: itemWidth || 228,
-    }}>
-      {((!vars || vars.length === 0) && popupFor)
-        ? (popupFor === 'toAssigned'
-          ? (
-            <ListEmpty
-              title={t('workflow.variableReference.noAvailableVars') || ''}
-              description={<div className='system-xs-regular text-text-tertiary'>
-                {t('workflow.variableReference.noVarsForOperation')}
-              </div>}
-            />
-          )
-          : (
-            <ListEmpty
-              title={t('workflow.variableReference.noAssignedVars') || ''}
-              description={<div className='system-xs-regular text-text-tertiary'>
-                {t('workflow.variableReference.assignedVarsDescription')}
-                <a target='_blank' rel='noopener noreferrer'
-                  className='text-text-accent-secondary'
-                  href={locale !== LanguagesSupported[1] ? 'https://docs.dify.ai/guides/workflow/variables#conversation-variables' : `https://docs.dify.ai/${locale.toLowerCase()}/guides/workflow/variables#hui-hua-bian-liang`}>{t('workflow.variableReference.conversationVars')}</a>
-              </div>}
-            />
-          ))
-        : <VarReferenceVars
-          searchBoxClassName='mt-1'
+    <div
+      className="space-y-1 rounded-lg border border-components-panel-border bg-components-panel-bg p-1 shadow-lg"
+      style={{
+        width: itemWidth || 228,
+      }}
+    >
+      {(!vars || vars.length === 0) && popupFor ? (
+        popupFor === 'toAssigned' ? (
+          <ListEmpty
+            title={t(($) => $['variableReference.noAvailableVars'], { ns: 'workflow' })}
+            description={
+              <div className="system-xs-regular text-text-tertiary">
+                {t(($) => $['variableReference.noVarsForOperation'], { ns: 'workflow' })}
+              </div>
+            }
+          />
+        ) : (
+          <ListEmpty
+            title={t(($) => $['variableReference.noAssignedVars'], { ns: 'workflow' })}
+            description={
+              <div className="system-xs-regular text-text-tertiary">
+                {t(($) => $['variableReference.assignedVarsDescription'], { ns: 'workflow' })}
+              </div>
+            }
+          />
+        )
+      ) : (
+        <VarReferenceVars
+          searchInputRef={searchInputRef}
+          searchBoxClassName="mt-1"
           vars={vars}
           onChange={onChange}
           itemWidth={itemWidth}
           isSupportFileVar={isSupportFileVar}
+          showManageInputField={showManageRagInputFields}
+          onManageInputField={() => setShowInputFieldPanel?.(true)}
+          preferSchemaType={preferSchemaType}
         />
-      }
-    </div >
+      )}
+    </div>
   )
 }
-export default React.memo(VarReferencePopup)
+export default memo(VarReferencePopup)

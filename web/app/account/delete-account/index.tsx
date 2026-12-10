@@ -1,19 +1,24 @@
 'use client'
-import { useTranslation } from 'react-i18next'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@langgenius/dify-ui/dialog'
 import { useCallback, useState } from 'react'
-import CheckEmail from './components/check-email'
-import VerifyEmail from './components/verify-email'
-import FeedBack from './components/feed-back'
-import CustomDialog from '@/app/components/base/dialog'
-import { COUNT_DOWN_KEY, COUNT_DOWN_TIME_MS } from '@/app/components/signin/countdown'
+import { useTranslation } from 'react-i18next'
+import { COUNT_DOWN_TIME_MS, useSetCountdownLeftTime } from '@/app/components/signin/storage'
+import CheckEmail from './_components/check-email'
+import { FeedBackContent } from './_components/feed-back'
+import VerifyEmail from './_components/verify-email'
 
 type DeleteAccountProps = {
+  open?: boolean
   onCancel: () => void
   onConfirm: () => void
 }
 
-export default function DeleteAccount(props: DeleteAccountProps) {
-  const { t } = useTranslation()
+function DeleteAccountContent({
+  onCancel,
+  onConfirm,
+}: Pick<DeleteAccountProps, 'onCancel' | 'onConfirm'>) {
+  const { t } = useTranslation(['accountSettings'])
+  const setCountdownLeftTime = useSetCountdownLeftTime()
 
   const [showVerifyEmail, setShowVerifyEmail] = useState(false)
   const [showFeedbackDialog, setShowFeedbackDialog] = useState(false)
@@ -21,24 +26,46 @@ export default function DeleteAccount(props: DeleteAccountProps) {
   const handleEmailCheckSuccess = useCallback(async () => {
     try {
       setShowVerifyEmail(true)
-      localStorage.setItem(COUNT_DOWN_KEY, `${COUNT_DOWN_TIME_MS}`)
+      setCountdownLeftTime(`${COUNT_DOWN_TIME_MS}`)
+    } catch (error) {
+      console.error(error)
     }
-    catch (error) { console.error(error) }
-  }, [])
+  }, [setCountdownLeftTime])
 
-  if (showFeedbackDialog)
-    return <FeedBack onCancel={props.onCancel} onConfirm={props.onConfirm} />
+  if (showFeedbackDialog) return <FeedBackContent onCancel={onCancel} onConfirm={onConfirm} />
 
-  return <CustomDialog
-    show={true}
-    onClose={props.onCancel}
-    title={t('common.account.delete')}
-    className="max-w-[480px]"
-    footer={false}
-  >
-    {!showVerifyEmail && <CheckEmail onCancel={props.onCancel} onConfirm={handleEmailCheckSuccess} />}
-    {showVerifyEmail && <VerifyEmail onCancel={props.onCancel} onConfirm={() => {
-      setShowFeedbackDialog(true)
-    }} />}
-  </CustomDialog>
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{t(($) => $['account.delete'], { ns: 'accountSettings' })}</DialogTitle>
+      </DialogHeader>
+      {!showVerifyEmail && <CheckEmail onCancel={onCancel} onConfirm={handleEmailCheckSuccess} />}
+      {showVerifyEmail && (
+        <VerifyEmail
+          onCancel={onCancel}
+          onConfirm={() => {
+            setShowFeedbackDialog(true)
+          }}
+        />
+      )}
+    </>
+  )
+}
+
+export default function DeleteAccount({ open = true, onCancel, onConfirm }: DeleteAccountProps) {
+  return (
+    <Dialog
+      open={open}
+      disablePointerDismissal
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onCancel()
+      }}
+    >
+      <DialogContent
+        backdropProps={{ className: 'bg-background-overlay-backdrop backdrop-blur-[6px]' }}
+      >
+        <DeleteAccountContent onCancel={onCancel} onConfirm={onConfirm} />
+      </DialogContent>
+    </Dialog>
+  )
 }

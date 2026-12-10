@@ -1,26 +1,32 @@
-import { LanguagesSupported } from '@/i18n/language'
+import type { Plugin } from './types'
+import { API_PREFIX } from '@/config'
+import { getMarketplacePluginIconUrl } from '@/features/marketplace/api'
 
-import {
-  categoryKeys,
-  tagKeys,
-} from './constants'
+const hasUrlProtocol = (value: string) => /^[a-z][a-z\d+.-]*:/i.test(value)
 
-export const getValidTagKeys = (tags: string[]) => {
-  return tags.filter(tag => tagKeys.includes(tag))
+export const getWorkspacePluginIconUrl = (
+  fileName: string | null | undefined,
+  tenantId: string,
+) => {
+  if (!fileName) return undefined
+  if (hasUrlProtocol(fileName) || fileName.startsWith('/') || !tenantId) return fileName
+  const query = new URLSearchParams({ tenant_id: tenantId, filename: fileName })
+  return `${API_PREFIX}/workspaces/current/plugin/icon?${query}`
 }
 
-export const getValidCategoryKeys = (category?: string) => {
-  return categoryKeys.find(key => key === category)
-}
+export const getPluginCardIconUrl = (
+  plugin: Pick<Plugin, 'from' | 'name' | 'org' | 'type'>,
+  icon: string | { content: string; background: string } | undefined,
+  tenantId: string,
+) => {
+  if (!icon) return ''
 
-export const getDocsUrl = (locale: string, path: string) => {
-  let localePath = 'en'
+  if (typeof icon === 'object') return icon
 
-  if (locale === LanguagesSupported[1])
-    localePath = 'zh-hans'
+  if (hasUrlProtocol(icon) || icon.startsWith('/')) return icon
 
-  else if (locale === LanguagesSupported[7])
-    localePath = 'ja-jp'
+  if (plugin.from === 'marketplace')
+    return getMarketplacePluginIconUrl(`${plugin.org}/${plugin.name}`, plugin.type)
 
-  return `https://docs.dify.ai/${localePath}${path}`
+  return getWorkspacePluginIconUrl(icon, tenantId) ?? ''
 }

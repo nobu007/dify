@@ -1,11 +1,7 @@
 'use client'
-import type { FC } from 'react'
-import React from 'react'
-import {
-  RiAddLine,
-} from '@remixicon/react'
-import cn from '@/utils/classnames'
-import Button from '@/app/components/base/button'
+import { Button } from '@langgenius/dify-ui/button'
+import { cn } from '@langgenius/dify-ui/cn'
+import { memo } from 'react'
 
 type Props = {
   className?: string
@@ -13,21 +9,12 @@ type Props = {
   onClick: () => void
 }
 
-const AddButton: FC<Props> = ({
-  className,
-  text,
-  onClick,
-}) => {
+const AddButton = ({ className, text, onClick }: Props) => {
   return (
-    <Button
-      className={cn('w-full', className)}
-      variant='tertiary'
-      size='medium'
-      onClick={onClick}
-    >
-      <RiAddLine className='mr-1 h-3.5 w-3.5' />
+    <Button className={cn('w-full', className)} variant="tertiary" size="medium" onClick={onClick}>
+      <span aria-hidden="true" className="i-ri-add-line size-3.5" />
       <div>{text}</div>
     </Button>
   )
 }
-export default React.memo(AddButton)
+export default memo(AddButton)

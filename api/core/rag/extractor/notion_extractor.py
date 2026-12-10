@@ -1,15 +1,14 @@
-import json
 import logging
-from typing import Any, Optional, cast
+import operator
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Any, cast, override
 
-import requests
+import httpx
+from pydantic import BaseModel, ConfigDict
 
-from configs import dify_config
 from core.rag.extractor.extractor_base import BaseExtractor
 from core.rag.models.document import Document
-from extensions.ext_database import db
-from models.dataset import Document as DocumentModel
-from models.source import DataSourceOauthBinding
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +18,11 @@ SEARCH_URL = "https://api.notion.com/v1/search"
 
 RETRIEVE_PAGE_URL_TMPL = "https://api.notion.com/v1/pages/{page_id}"
 RETRIEVE_DATABASE_URL_TMPL = "https://api.notion.com/v1/databases/{database_id}"
+
+# Bounded connect/read timeout so a slow or hanging Notion API cannot block
+# dataset extraction indefinitely.
+_REQUEST_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
+
 # if user want split by headings, use the corresponding splitter
 HEADING_SPLITTER = {
     "heading_1": "# ",
@@ -27,40 +31,32 @@ HEADING_SPLITTER = {
 }
 
 
+class _NotionTablePage(BaseModel):
+    """A successful table page has rows and an explicit pagination cursor."""
+
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+
+    results: list[dict[str, Any]]
+    next_cursor: str | None
+    """The next page's cursor, or ``None`` for the final page."""
+
+
 class NotionExtractor(BaseExtractor):
     def __init__(
         self,
-        notion_workspace_id: str,
         notion_obj_id: str,
         notion_page_type: str,
-        tenant_id: str,
-        document_model: Optional[DocumentModel] = None,
-        notion_access_token: Optional[str] = None,
-    ):
-        self._notion_access_token = None
-        self._document_model = document_model
-        self._notion_workspace_id = notion_workspace_id
+        notion_access_token: str,
+    ) -> None:
+        if not notion_access_token:
+            raise ValueError("Notion access token is required")
+        self._notion_access_token = notion_access_token
         self._notion_obj_id = notion_obj_id
         self._notion_page_type = notion_page_type
-        if notion_access_token:
-            self._notion_access_token = notion_access_token
-        else:
-            self._notion_access_token = self._get_access_token(tenant_id, self._notion_workspace_id)
-            if not self._notion_access_token:
-                integration_token = dify_config.NOTION_INTEGRATION_TOKEN
-                if integration_token is None:
-                    raise ValueError(
-                        "Must specify `integration_token` or set environment variable `NOTION_INTEGRATION_TOKEN`."
-                    )
 
-                self._notion_access_token = integration_token
-
+    @override
     def extract(self) -> list[Document]:
-        self.update_last_edited_time(self._document_model)
-
-        text_docs = self._load_data_as_documents(self._notion_obj_id, self._notion_page_type)
-
-        return text_docs
+        return self._load_data_as_documents(self._notion_obj_id, self._notion_page_type)
 
     def _load_data_as_documents(self, notion_obj_id: str, notion_page_type: str) -> list[Document]:
         docs = []
@@ -76,58 +72,76 @@ class NotionExtractor(BaseExtractor):
 
         return docs
 
-    def _get_notion_database_data(self, database_id: str, query_dict: dict[str, Any] = {}) -> list[Document]:
-        """Get all the pages from a Notion database."""
+    def _get_notion_database_data(
+        self, database_id: str, query_dict: Mapping[str, Any] = MappingProxyType({})
+    ) -> list[Document]:
+        """Get all database pages, failing on HTTP errors instead of returning partial content."""
         assert self._notion_access_token is not None, "Notion access token is required"
-        res = requests.post(
-            DATABASE_URL_TMPL.format(database_id=database_id),
-            headers={
-                "Authorization": "Bearer " + self._notion_access_token,
-                "Content-Type": "application/json",
-                "Notion-Version": "2022-06-28",
-            },
-            json=query_dict,
-        )
-
-        data = res.json()
 
         database_content = []
-        if "results" not in data or data["results"] is None:
+        next_cursor = None
+        has_more = True
+
+        while has_more:
+            current_query = dict(query_dict)
+            if next_cursor:
+                current_query["start_cursor"] = next_cursor
+
+            res = httpx.post(
+                DATABASE_URL_TMPL.format(database_id=database_id),
+                headers={
+                    "Authorization": "Bearer " + self._notion_access_token,
+                    "Content-Type": "application/json",
+                    "Notion-Version": "2022-06-28",
+                },
+                json=current_query,
+                timeout=_REQUEST_TIMEOUT,
+            )
+
+            res.raise_for_status()
+            response_data = res.json()
+
+            if "results" not in response_data or response_data["results"] is None:
+                break
+
+            for result in response_data["results"]:
+                properties = result["properties"]
+                data = {}
+                value: Any
+                for property_name, property_value in properties.items():
+                    type = property_value["type"]
+                    if type == "multi_select":
+                        value = []
+                        multi_select_list = property_value[type]
+                        for multi_select in multi_select_list:
+                            value.append(multi_select["name"])
+                    elif type in {"rich_text", "title"}:
+                        # Notion splits formatted text into multiple segments;
+                        # join them all so no part of the value is dropped.
+                        value = "".join(segment.get("plain_text", "") for segment in property_value[type])
+                    elif type in {"select", "status"}:
+                        value = property_value[type]["name"] if property_value[type] else ""
+                    else:
+                        value = property_value[type]
+                    data[property_name] = value
+                row_dict = {k: v for k, v in data.items() if v}
+                row_content = ""
+                for key, value in sorted(row_dict.items(), key=operator.itemgetter(0)):
+                    if isinstance(value, dict):
+                        value_dict = {k: v for k, v in value.items() if v}
+                        value_content = "".join(f"{k}:{v} " for k, v in value_dict.items())
+                        row_content = row_content + f"{key}:{value_content}\n"
+                    else:
+                        row_content = row_content + f"{key}:{value}\n"
+                if "url" in result:
+                    row_content = row_content + f"Row Page URL:{result.get('url', '')}\n"
+                database_content.append(row_content)
+
+            has_more = response_data.get("has_more", False)
+            next_cursor = response_data.get("next_cursor")
+
+        if not database_content:
             return []
-        for result in data["results"]:
-            properties = result["properties"]
-            data = {}
-            value: Any
-            for property_name, property_value in properties.items():
-                type = property_value["type"]
-                if type == "multi_select":
-                    value = []
-                    multi_select_list = property_value[type]
-                    for multi_select in multi_select_list:
-                        value.append(multi_select["name"])
-                elif type in {"rich_text", "title"}:
-                    if len(property_value[type]) > 0:
-                        value = property_value[type][0]["plain_text"]
-                    else:
-                        value = ""
-                elif type in {"select", "status"}:
-                    if property_value[type]:
-                        value = property_value[type]["name"]
-                    else:
-                        value = ""
-                else:
-                    value = property_value[type]
-                data[property_name] = value
-            row_dict = {k: v for k, v in data.items() if v}
-            row_content = ""
-            for key, value in row_dict.items():
-                if isinstance(value, dict):
-                    value_dict = {k: v for k, v in value.items() if v}
-                    value_content = "".join(f"{k}:{v} " for k, v in value_dict.items())
-                    row_content = row_content + f"{key}:{value_content}\n"
-                else:
-                    row_content = row_content + f"{key}:{value}\n"
-            database_content.append(row_content)
 
         return [Document(page_content="\n".join(database_content))]
 
@@ -137,9 +151,9 @@ class NotionExtractor(BaseExtractor):
         start_cursor = None
         block_url = BLOCK_CHILD_URL_TMPL.format(block_id=page_id)
         while True:
-            query_dict: dict[str, Any] = {} if not start_cursor else {"start_cursor": start_cursor}
+            query_dict: Mapping[str, Any] = MappingProxyType({}) if not start_cursor else {"start_cursor": start_cursor}
             try:
-                res = requests.request(
+                res = httpx.request(
                     "GET",
                     block_url,
                     headers={
@@ -148,11 +162,12 @@ class NotionExtractor(BaseExtractor):
                         "Notion-Version": "2022-06-28",
                     },
                     params=query_dict,
+                    timeout=_REQUEST_TIMEOUT,
                 )
                 if res.status_code != 200:
                     raise ValueError(f"Error fetching Notion block data: {res.text}")
                 data = res.json()
-            except requests.RequestException as e:
+            except httpx.HTTPError as e:
                 raise ValueError("Error fetching Notion block data") from e
             if "results" not in data or not isinstance(data["results"], list):
                 raise ValueError("Error fetching Notion block data")
@@ -168,9 +183,8 @@ class NotionExtractor(BaseExtractor):
                 else:
                     if "rich_text" in result_obj:
                         for rich_text in result_obj["rich_text"]:
-                            # skip if doesn't have text object
-                            if "text" in rich_text:
-                                text = rich_text["text"]["content"]
+                            text = rich_text.get("plain_text") or rich_text.get("text", {}).get("content", "")
+                            if text:
                                 cur_result_text_arr.append(text)
 
                     result_block_id = result["id"]
@@ -199,9 +213,9 @@ class NotionExtractor(BaseExtractor):
         start_cursor = None
         block_url = BLOCK_CHILD_URL_TMPL.format(block_id=block_id)
         while True:
-            query_dict: dict[str, Any] = {} if not start_cursor else {"start_cursor": start_cursor}
+            query_dict: Mapping[str, Any] = MappingProxyType({}) if not start_cursor else {"start_cursor": start_cursor}
 
-            res = requests.request(
+            res = httpx.request(
                 "GET",
                 block_url,
                 headers={
@@ -210,6 +224,7 @@ class NotionExtractor(BaseExtractor):
                     "Notion-Version": "2022-06-28",
                 },
                 params=query_dict,
+                timeout=_REQUEST_TIMEOUT,
             )
             data = res.json()
             if "results" not in data or data["results"] is None:
@@ -225,9 +240,8 @@ class NotionExtractor(BaseExtractor):
                 else:
                     if "rich_text" in result_obj:
                         for rich_text in result_obj["rich_text"]:
-                            # skip if doesn't have text object
-                            if "text" in rich_text:
-                                text = rich_text["text"]["content"]
+                            text = rich_text.get("plain_text") or rich_text.get("text", {}).get("content", "")
+                            if text:
                                 prefix = "\t" * num_tabs
                                 cur_result_text_arr.append(prefix + text)
                     result_block_id = result["id"]
@@ -251,17 +265,29 @@ class NotionExtractor(BaseExtractor):
         result_lines = "\n".join(result_lines_arr)
         return result_lines
 
+    @staticmethod
+    def _get_cell_text(cell: list[dict[str, Any]]) -> str:
+        # A cell is an array of rich text segments (text, mention, equation);
+        # join them so one cell always maps to one Markdown column, keeping
+        # empty cells as empty columns so the column count stays stable.
+        return "".join(segment.get("plain_text") or segment.get("text", {}).get("content", "") for segment in cell)
+
     def _read_table_rows(self, block_id: str) -> str:
-        """Read table rows."""
+        """Fetch all rows for a table block using the configured access token.
+
+        Return Markdown only after every page succeeds, skipping empty pages
+        while following their cursors. HTTP, network, JSON, and response
+        validation errors propagate instead of returning empty or partial data.
+        """
         assert self._notion_access_token is not None, "Notion access token is required"
-        done = False
+        has_more = True
         result_lines_arr = []
         start_cursor = None
         block_url = BLOCK_CHILD_URL_TMPL.format(block_id=block_id)
-        while not done:
-            query_dict: dict[str, Any] = {} if not start_cursor else {"start_cursor": start_cursor}
+        while has_more:
+            query_dict: Mapping[str, Any] = MappingProxyType({}) if not start_cursor else {"start_cursor": start_cursor}
 
-            res = requests.request(
+            res = httpx.request(
                 "GET",
                 block_url,
                 headers={
@@ -270,55 +296,35 @@ class NotionExtractor(BaseExtractor):
                     "Notion-Version": "2022-06-28",
                 },
                 params=query_dict,
+                timeout=_REQUEST_TIMEOUT,
             )
-            data = res.json()
-            # get table headers text
-            table_header_cell_texts = []
-            table_header_cells = data["results"][0]["table_row"]["cells"]
-            for table_header_cell in table_header_cells:
-                if table_header_cell:
-                    for table_header_cell_text in table_header_cell:
-                        text = table_header_cell_text["text"]["content"]
-                        table_header_cell_texts.append(text)
-                else:
-                    table_header_cell_texts.append("")
-            # Initialize Markdown table with headers
-            markdown_table = "| " + " | ".join(table_header_cell_texts) + " |\n"
-            markdown_table += "| " + " | ".join(["---"] * len(table_header_cell_texts)) + " |\n"
+            res.raise_for_status()
+            data = _NotionTablePage.model_validate(res.json())
+            results = data.results
+            if results:
+                # get table headers text
+                table_header_cell_texts = []
+                table_header_cells = results[0]["table_row"]["cells"]
+                for table_header_cell in table_header_cells:
+                    table_header_cell_texts.append(self._get_cell_text(table_header_cell))
+                # Initialize Markdown table with headers
+                markdown_table = "| " + " | ".join(table_header_cell_texts) + " |\n"
+                markdown_table += "| " + " | ".join(["---"] * len(table_header_cell_texts)) + " |\n"
 
-            # Process data to format each row in Markdown table format
-            results = data["results"]
-            for i in range(len(results) - 1):
-                column_texts = []
-                table_column_cells = data["results"][i + 1]["table_row"]["cells"]
-                for j in range(len(table_column_cells)):
-                    if table_column_cells[j]:
-                        for table_column_cell_text in table_column_cells[j]:
-                            column_text = table_column_cell_text["text"]["content"]
-                            column_texts.append(column_text)
-                # Add row to Markdown table
-                markdown_table += "| " + " | ".join(column_texts) + " |\n"
-            result_lines_arr.append(markdown_table)
-            if data["next_cursor"] is None:
-                done = True
-                break
-            else:
-                start_cursor = data["next_cursor"]
+                # Process data to format each row in Markdown table format
+                for result in results[1:]:
+                    column_texts = []
+                    table_column_cells = result["table_row"]["cells"]
+                    for table_column_cell in table_column_cells:
+                        column_texts.append(self._get_cell_text(table_column_cell))
+                    # Add row to Markdown table
+                    markdown_table += "| " + " | ".join(column_texts) + " |\n"
+                result_lines_arr.append(markdown_table)
+            start_cursor = data.next_cursor
+            has_more = start_cursor is not None
 
         result_lines = "\n".join(result_lines_arr)
         return result_lines
-
-    def update_last_edited_time(self, document_model: Optional[DocumentModel]):
-        if not document_model:
-            return
-
-        last_edited_time = self.get_notion_last_edited_time()
-        data_source_info = document_model.data_source_info_dict
-        data_source_info["last_edited_time"] = last_edited_time
-        update_params = {DocumentModel.data_source_info: json.dumps(data_source_info)}
-
-        db.session.query(DocumentModel).filter_by(id=document_model.id).update(update_params)
-        db.session.commit()
 
     def get_notion_last_edited_time(self) -> str:
         assert self._notion_access_token is not None, "Notion access token is required"
@@ -329,9 +335,7 @@ class NotionExtractor(BaseExtractor):
         else:
             retrieve_page_url = RETRIEVE_PAGE_URL_TMPL.format(page_id=obj_id)
 
-        query_dict: dict[str, Any] = {}
-
-        res = requests.request(
+        res = httpx.request(
             "GET",
             retrieve_page_url,
             headers={
@@ -339,30 +343,8 @@ class NotionExtractor(BaseExtractor):
                 "Content-Type": "application/json",
                 "Notion-Version": "2022-06-28",
             },
-            json=query_dict,
+            timeout=_REQUEST_TIMEOUT,
         )
 
         data = res.json()
         return cast(str, data["last_edited_time"])
-
-    @classmethod
-    def _get_access_token(cls, tenant_id: str, notion_workspace_id: str) -> str:
-        data_source_binding = (
-            db.session.query(DataSourceOauthBinding)
-            .filter(
-                db.and_(
-                    DataSourceOauthBinding.tenant_id == tenant_id,
-                    DataSourceOauthBinding.provider == "notion",
-                    DataSourceOauthBinding.disabled == False,
-                    DataSourceOauthBinding.source_info["workspace_id"] == f'"{notion_workspace_id}"',
-                )
-            )
-            .first()
-        )
-
-        if not data_source_binding:
-            raise Exception(
-                f"No notion data source binding found for tenant {tenant_id} and notion workspace {notion_workspace_id}"
-            )
-
-        return cast(str, data_source_binding.access_token)

@@ -1,82 +1,107 @@
-import RoutePrefixHandle from './routePrefixHandle'
-import type { Viewport } from 'next'
-import I18nServer from './components/i18n-server'
-import BrowserInitor from './components/browser-initor'
-import SentryInitor from './components/sentry-initor'
+import type { Metadata, Viewport } from '@/next'
+import { TooltipProvider } from '@langgenius/dify-ui/tooltip'
+import { HydrationBoundary } from '@tanstack/react-query'
+import { dir } from 'i18next'
+import { Provider as JotaiProvider } from 'jotai/react'
+import { NuqsAdapter } from 'nuqs/adapters/next/app'
+import { IS_PROD } from '@/config'
+import { getDatasetMap } from '@/env'
+import AppAccessBoundary from '@/features/app-access-error/boundary'
+import { getAppAccessErrorDocument } from '@/features/app-access-error/document'
+import { SystemFeaturesBootstrapBoundary } from '@/features/system-features/bootstrap-boundary'
+import {
+  dehydrateSystemFeatures,
+  getOptionalSystemFeatures,
+} from '@/features/system-features/server'
+import { ThemeProvider } from '@/features/theme/provider'
 import { getLocaleOnServer } from '@/i18n/server'
-import { TanstackQueryIniter } from '@/context/query-client'
-import { ThemeProvider } from 'next-themes'
+import { headers } from '@/next/headers'
+import { getApplicationTitle } from '@/utils/document-title'
+import { basePath } from '@/utils/var'
+import { CloudAnalytics } from './components/base/analytics-consent/cloud-analytics'
+import { AgentationLoader } from './components/devtools/agentation-loader'
+import { ReactScanLoader } from './components/devtools/react-scan/loader'
+import { I18nServerProvider } from './components/provider/i18n-server'
+import { getHotkeyPlatform } from './hotkey-platform'
+import { HotkeysProvider } from './hotkeys-provider'
+import { AppToaster } from './notifications/app-toaster'
+import { TanStackQueryProvider } from './query-provider'
+import { QueryStateProvider } from './query-state-provider'
+import '@/service/console/server'
 import './styles/globals.css'
-import './styles/markdown.scss'
-import GlobalPublicStoreProvider from '@/context/global-public-context'
+import './styles/markdown.css'
 
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
-  viewportFit: 'cover',
-  userScalable: false,
 }
 
-const LocaleLayout = async ({
-  children,
-}: {
-  children: React.ReactNode
-}) => {
-  const locale = await getLocaleOnServer()
+export async function generateMetadata(): Promise<Metadata> {
+  if (getAppAccessErrorDocument(await headers()))
+    return { icons: { icon: `${basePath}/favicon.ico` } }
+  const systemFeatures = await getOptionalSystemFeatures()
+  const branding = systemFeatures?.branding
+  const applicationTitle = getApplicationTitle(branding)
+  const brandedFavicon = branding?.enabled ? branding.favicon : undefined
+
+  return {
+    title: {
+      default: applicationTitle,
+      template: `%s - ${applicationTitle}`,
+    },
+    icons: brandedFavicon
+      ? { icon: brandedFavicon, apple: brandedFavicon }
+      : { icon: `${basePath}/favicon.ico` },
+  }
+}
+
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const datasetMap = getDatasetMap()
+  const requestHeaders = await headers()
+  const nonce = IS_PROD ? (requestHeaders.get('x-nonce') ?? undefined) : undefined
+
+  const errorDocument = getAppAccessErrorDocument(requestHeaders)
+  const hotkeyPlatform = errorDocument ? null : getHotkeyPlatform(requestHeaders.get('user-agent'))
+  const [locale] = errorDocument
+    ? [errorDocument.locale]
+    : await Promise.all([getLocaleOnServer(), getOptionalSystemFeatures()])
+  const dehydratedState = errorDocument ? undefined : dehydrateSystemFeatures()
 
   return (
-    <html lang={locale ?? 'en'} className="h-full" suppressHydrationWarning>
-      <head>
-        <meta name="theme-color" content="#FFFFFF" />
-        <meta name="mobile-web-app-capable" content="yes" />
-        <meta name="apple-mobile-web-app-capable" content="yes" />
-        <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-      </head>
-      <body
-        className="color-scheme h-full select-auto"
-        data-api-prefix={process.env.NEXT_PUBLIC_API_PREFIX}
-        data-pubic-api-prefix={process.env.NEXT_PUBLIC_PUBLIC_API_PREFIX}
-        data-marketplace-api-prefix={process.env.NEXT_PUBLIC_MARKETPLACE_API_PREFIX}
-        data-marketplace-url-prefix={process.env.NEXT_PUBLIC_MARKETPLACE_URL_PREFIX}
-        data-public-edition={process.env.NEXT_PUBLIC_EDITION}
-        data-public-support-mail-login={process.env.NEXT_PUBLIC_SUPPORT_MAIL_LOGIN}
-        data-public-sentry-dsn={process.env.NEXT_PUBLIC_SENTRY_DSN}
-        data-public-maintenance-notice={process.env.NEXT_PUBLIC_MAINTENANCE_NOTICE}
-        data-public-site-about={process.env.NEXT_PUBLIC_SITE_ABOUT}
-        data-public-text-generation-timeout-ms={process.env.NEXT_PUBLIC_TEXT_GENERATION_TIMEOUT_MS}
-        data-public-max-tools-num={process.env.NEXT_PUBLIC_MAX_TOOLS_NUM}
-        data-public-max-parallel-limit={process.env.NEXT_PUBLIC_MAX_PARALLEL_LIMIT}
-        data-public-top-k-max-value={process.env.NEXT_PUBLIC_TOP_K_MAX_VALUE}
-        data-public-indexing-max-segmentation-tokens-length={process.env.NEXT_PUBLIC_INDEXING_MAX_SEGMENTATION_TOKENS_LENGTH}
-        data-public-loop-node-max-count={process.env.NEXT_PUBLIC_LOOP_NODE_MAX_COUNT}
-        data-public-max-iterations-num={process.env.NEXT_PUBLIC_MAX_ITERATIONS_NUM}
-        data-public-enable-website-jinareader={process.env.NEXT_PUBLIC_ENABLE_WEBSITE_JINAREADER}
-        data-public-enable-website-firecrawl={process.env.NEXT_PUBLIC_ENABLE_WEBSITE_FIRECRAWL}
-        data-public-enable-website-watercrawl={process.env.NEXT_PUBLIC_ENABLE_WEBSITE_WATERCRAWL}
-      >
-        <BrowserInitor>
-          <SentryInitor>
-            <TanstackQueryIniter>
-              <ThemeProvider
-                attribute='data-theme'
-                defaultTheme='system'
-                enableSystem
-                disableTransitionOnChange
-              >
-                <I18nServer>
-                  <GlobalPublicStoreProvider>
-                    {children}
-                  </GlobalPublicStoreProvider>
-                </I18nServer>
-              </ThemeProvider>
-            </TanstackQueryIniter>
-          </SentryInitor>
-        </BrowserInitor>
-        <RoutePrefixHandle />
+    <html lang={locale} dir={dir(locale)} {...datasetMap} suppressHydrationWarning>
+      <head>{!errorDocument && <ReactScanLoader />}</head>
+      <body className="bg-background-body">
+        {!errorDocument && <CloudAnalytics />}
+        <div className="isolate">
+          <JotaiProvider>
+            <ThemeProvider nonce={nonce}>
+              <NuqsAdapter>
+                {errorDocument ? (
+                  children
+                ) : (
+                  <QueryStateProvider>
+                    <TanStackQueryProvider>
+                      <HydrationBoundary state={dehydratedState}>
+                        <I18nServerProvider>
+                          <AppToaster timeout={5000} limit={3} />
+                          <SystemFeaturesBootstrapBoundary>
+                            <HotkeysProvider platform={hotkeyPlatform}>
+                              <TooltipProvider delay={300} closeDelay={200}>
+                                <AppAccessBoundary>{children}</AppAccessBoundary>
+                              </TooltipProvider>
+                            </HotkeysProvider>
+                          </SystemFeaturesBootstrapBoundary>
+                        </I18nServerProvider>
+                      </HydrationBoundary>
+                    </TanStackQueryProvider>
+                  </QueryStateProvider>
+                )}
+              </NuqsAdapter>
+            </ThemeProvider>
+          </JotaiProvider>
+          {!errorDocument && <AgentationLoader />}
+        </div>
       </body>
     </html>
   )
 }
-
-export default LocaleLayout

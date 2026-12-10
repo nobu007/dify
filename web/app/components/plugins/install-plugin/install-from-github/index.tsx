@@ -1,44 +1,57 @@
 'use client'
-
-import React, { useCallback, useState } from 'react'
-import Modal from '@/app/components/base/modal'
-import type { Item } from '@/app/components/base/select'
+import type { PluginCategoryEnum, PluginDeclaration, UpdateFromGitHubPayload } from '../../types'
 import type { InstallState } from '@/app/components/plugins/types'
-import { useGitHubReleases } from '../hooks'
-import { convertRepoToUrl, parseGitHubUrl } from '../utils'
-import type { PluginDeclaration, UpdateFromGitHubPayload } from '../../types'
-import { InstallStepFromGitHub } from '../../types'
-import Toast from '@/app/components/base/toast'
-import SetURL from './steps/setURL'
-import SelectPackage from './steps/selectPackage'
-import Installed from '../base/installed'
-import Loaded from './steps/loaded'
-import useGetIcon from '@/app/components/plugins/install-plugin/base/use-get-icon'
+import { Button } from '@langgenius/dify-ui/button'
+import {
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogHeaderCloseButton,
+  DialogTitle,
+} from '@langgenius/dify-ui/dialog'
+import { Field, FieldLabel } from '@langgenius/dify-ui/field'
+import { Form } from '@langgenius/dify-ui/form'
+import { Input } from '@langgenius/dify-ui/input'
+import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import useGetIcon from '@/app/components/plugins/install-plugin/base/use-get-icon'
+import { toast } from '@/app/notifications'
+import { InstallStepFromGitHub } from '../../types'
+import Installed from '../base/installed'
+import { fetchReleases } from '../hooks'
 import useRefreshPluginList from '../hooks/use-refresh-plugin-list'
-import cn from '@/utils/classnames'
-import useHideLogic from '../hooks/use-hide-logic'
+import { convertRepoToUrl, parseGitHubUrl } from '../utils'
+import Loaded from './steps/loaded'
+import SelectPackage from './steps/selectPackage'
 
-const i18nPrefix = 'plugin.installFromGitHub'
+const i18nPrefix = 'installFromGitHub'
+
+type SelectOption = {
+  value: string
+  name: string
+}
 
 type InstallFromGitHubProps = {
   updatePayload?: UpdateFromGitHubPayload
+  installContextCategory?: PluginCategoryEnum
   onClose: () => void
-  onSuccess: () => void
+  onSuccess?: () => void | Promise<void>
+  onStartInstalling: () => void
+  onFinishInstalling: () => void
 }
 
-const InstallFromGitHub: React.FC<InstallFromGitHubProps> = ({ updatePayload, onClose, onSuccess }) => {
-  const { t } = useTranslation()
+const InstallFromGitHub = ({
+  updatePayload,
+  installContextCategory,
+  onClose,
+  onSuccess,
+  onStartInstalling,
+  onFinishInstalling,
+}: InstallFromGitHubProps) => {
+  const { t } = useTranslation(['common', 'plugin'])
   const { getIconUrl } = useGetIcon()
-  const { fetchReleases } = useGitHubReleases()
   const { refreshPluginList } = useRefreshPluginList()
-
-  const {
-    modalClassName,
-    foldAnimInto,
-    setIsInstalling,
-    handleStartToInstall,
-  } = useHideLogic(onClose)
 
   const [state, setState] = useState<InstallState>({
     step: updatePayload ? InstallStepFromGitHub.selectPackage : InstallStepFromGitHub.setUrl,
@@ -53,103 +66,101 @@ const InstallFromGitHub: React.FC<InstallFromGitHubProps> = ({ updatePayload, on
   const [manifest, setManifest] = useState<PluginDeclaration | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
-  const versions: Item[] = state.releases.map(release => ({
+  const versions: SelectOption[] = state.releases.map((release) => ({
     value: release.tag_name,
     name: release.tag_name,
   }))
 
-  const packages: Item[] = state.selectedVersion
-    ? (state.releases
-      .find(release => release.tag_name === state.selectedVersion)
-      ?.assets
-      .map(asset => ({
-        value: asset.name,
-        name: asset.name,
-      })) || [])
+  const packages: SelectOption[] = state.selectedVersion
+    ? state.releases
+        .find((release) => release.tag_name === state.selectedVersion)
+        ?.assets.map((asset) => ({
+          value: asset.name,
+          name: asset.name,
+        })) || []
     : []
 
   const getTitle = useCallback(() => {
     if (state.step === InstallStepFromGitHub.installed)
-      return t(`${i18nPrefix}.installedSuccessfully`)
+      return t(($) => $[`${i18nPrefix}.installedSuccessfully`], { ns: 'plugin' })
     if (state.step === InstallStepFromGitHub.installFailed)
-      return t(`${i18nPrefix}.installFailed`)
+      return t(($) => $[`${i18nPrefix}.installFailed`], { ns: 'plugin' })
 
-    return updatePayload ? t(`${i18nPrefix}.updatePlugin`) : t(`${i18nPrefix}.installPlugin`)
+    return updatePayload
+      ? t(($) => $[`${i18nPrefix}.updatePlugin`], { ns: 'plugin' })
+      : t(($) => $[`${i18nPrefix}.installPlugin`], { ns: 'plugin' })
   }, [state.step, t, updatePayload])
 
   const handleUrlSubmit = async () => {
     const { isValid, owner, repo } = parseGitHubUrl(state.repoUrl)
     if (!isValid || !owner || !repo) {
-      Toast.notify({
-        type: 'error',
-        message: t('plugin.error.inValidGitHubUrl'),
-      })
+      toast.error(t(($) => $['error.inValidGitHubUrl'], { ns: 'plugin' }))
       return
     }
     try {
       const fetchedReleases = await fetchReleases(owner, repo)
       if (fetchedReleases.length > 0) {
-        setState(prevState => ({
+        setState((prevState) => ({
           ...prevState,
           releases: fetchedReleases,
           step: InstallStepFromGitHub.selectPackage,
         }))
+      } else {
+        toast.error(t(($) => $['error.noReleasesFound'], { ns: 'plugin' }))
       }
-      else {
-        Toast.notify({
-          type: 'error',
-          message: t('plugin.error.noReleasesFound'),
-        })
-      }
-    }
-    catch {
-      Toast.notify({
-        type: 'error',
-        message: t('plugin.error.fetchReleasesError'),
-      })
+    } catch {
+      toast.error(t(($) => $['error.fetchReleasesError'], { ns: 'plugin' }))
     }
   }
 
   const handleError = (e: any, isInstall: boolean) => {
-    const message = e?.response?.message || t('plugin.installModal.installFailedDesc')
+    const message =
+      (e instanceof Error ? e.message : undefined) ||
+      t(($) => $['installModal.installFailedDesc'], { ns: 'plugin' })
     setErrorMsg(message)
-    setState(prevState => ({ ...prevState, step: isInstall ? InstallStepFromGitHub.installFailed : InstallStepFromGitHub.uploadFailed }))
+    setState((prevState) => ({
+      ...prevState,
+      step: isInstall ? InstallStepFromGitHub.installFailed : InstallStepFromGitHub.uploadFailed,
+    }))
   }
 
-  const handleUploaded = async (GitHubPackage: any) => {
+  const handleUploaded = (GitHubPackage: any) => {
     try {
-      const icon = await getIconUrl(GitHubPackage.manifest.icon)
+      const icon = getIconUrl(GitHubPackage.manifest.icon)
       setManifest({
         ...GitHubPackage.manifest,
         icon,
       })
       setUniqueIdentifier(GitHubPackage.uniqueIdentifier)
-      setState(prevState => ({ ...prevState, step: InstallStepFromGitHub.readyToInstall }))
-    }
-    catch (e) {
+      setState((prevState) => ({ ...prevState, step: InstallStepFromGitHub.readyToInstall }))
+    } catch (e) {
       handleError(e, false)
     }
   }
 
   const handleUploadFail = useCallback((errorMsg: string) => {
     setErrorMsg(errorMsg)
-    setState(prevState => ({ ...prevState, step: InstallStepFromGitHub.uploadFailed }))
+    setState((prevState) => ({ ...prevState, step: InstallStepFromGitHub.uploadFailed }))
   }, [])
 
-  const handleInstalled = useCallback((notRefresh?: boolean) => {
-    setState(prevState => ({ ...prevState, step: InstallStepFromGitHub.installed }))
-    if (!notRefresh)
-      refreshPluginList(manifest)
-    setIsInstalling(false)
-    onSuccess()
-  }, [manifest, onSuccess, refreshPluginList, setIsInstalling])
+  const handleInstalled = useCallback(
+    async (notRefresh?: boolean) => {
+      if (!notRefresh) refreshPluginList(manifest)
+      onFinishInstalling()
+      await onSuccess?.()
+      setState((prevState) => ({ ...prevState, step: InstallStepFromGitHub.installed }))
+    },
+    [manifest, onSuccess, refreshPluginList, onFinishInstalling],
+  )
 
-  const handleFailed = useCallback((errorMsg?: string) => {
-    setState(prevState => ({ ...prevState, step: InstallStepFromGitHub.installFailed }))
-    setIsInstalling(false)
-    if (errorMsg)
-      setErrorMsg(errorMsg)
-  }, [setIsInstalling])
+  const handleFailed = useCallback(
+    (errorMsg?: string) => {
+      setState((prevState) => ({ ...prevState, step: InstallStepFromGitHub.installFailed }))
+      onFinishInstalling()
+      if (errorMsg) setErrorMsg(errorMsg)
+    },
+    [onFinishInstalling],
+  )
 
   const handleBack = () => {
     setState((prevState) => {
@@ -164,71 +175,110 @@ const InstallFromGitHub: React.FC<InstallFromGitHubProps> = ({ updatePayload, on
     })
   }
 
+  const completedSteps: InstallStepFromGitHub[] = [
+    InstallStepFromGitHub.uploadFailed,
+    InstallStepFromGitHub.installed,
+    InstallStepFromGitHub.installFailed,
+  ]
+  const failedSteps: InstallStepFromGitHub[] = [
+    InstallStepFromGitHub.uploadFailed,
+    InstallStepFromGitHub.installFailed,
+  ]
+
   return (
-    <Modal
-      isShow={true}
-      onClose={foldAnimInto}
-      className={cn(modalClassName, `shadows-shadow-xl flex min-w-[560px] flex-col items-start rounded-2xl border-[0.5px]
-        border-components-panel-border bg-components-panel-bg p-0`)}
-      closable
-    >
-      <div className='flex items-start gap-2 self-stretch pb-3 pl-6 pr-14 pt-6'>
-        <div className='flex grow flex-col items-start gap-1'>
-          <div className='title-2xl-semi-bold self-stretch text-text-primary'>
-            {getTitle()}
-          </div>
-          <div className='system-xs-regular self-stretch text-text-tertiary'>
-            {!([InstallStepFromGitHub.uploadFailed, InstallStepFromGitHub.installed, InstallStepFromGitHub.installFailed].includes(state.step)) && t('plugin.installFromGitHub.installNote')}
-          </div>
-        </div>
-      </div>
-      {([InstallStepFromGitHub.uploadFailed, InstallStepFromGitHub.installed, InstallStepFromGitHub.installFailed].includes(state.step))
-        ? <Installed
+    <>
+      <DialogHeader>
+        <DialogTitle>{getTitle()}</DialogTitle>
+        {!completedSteps.includes(state.step) && (
+          <DialogDescription>
+            {t(($) => $['installFromGitHub.installNote'], { ns: 'plugin' })}
+          </DialogDescription>
+        )}
+        <DialogHeaderCloseButton aria-label={t(($) => $['operation.close'], { ns: 'common' })} />
+      </DialogHeader>
+      {completedSteps.includes(state.step) ? (
+        <Installed
           payload={manifest}
-          isFailed={[InstallStepFromGitHub.uploadFailed, InstallStepFromGitHub.installFailed].includes(state.step)}
+          isFailed={failedSteps.includes(state.step)}
           errMsg={errorMsg}
+          installContextCategory={installContextCategory}
           onCancel={onClose}
         />
-        : <div className={`flex flex-col items-start justify-center self-stretch px-6 py-3 ${state.step === InstallStepFromGitHub.installed ? 'gap-2' : 'gap-4'}`}>
-          {state.step === InstallStepFromGitHub.setUrl && (
-            <SetURL
-              repoUrl={state.repoUrl}
-              onChange={value => setState(prevState => ({ ...prevState, repoUrl: value }))}
-              onNext={handleUrlSubmit}
-              onCancel={onClose}
-            />
-          )}
+      ) : state.step === InstallStepFromGitHub.setUrl ? (
+        <Form className="contents" onFormSubmit={handleUrlSubmit}>
+          <DialogBody>
+            <Field name="repoUrl" className="gap-4">
+              <FieldLabel className="flex w-full flex-col items-start justify-center p-0 text-text-secondary">
+                <span className="system-sm-semibold">
+                  {t(($) => $['installFromGitHub.gitHubRepo'], { ns: 'plugin' })}
+                </span>
+              </FieldLabel>
+              <Input
+                type="text"
+                inputMode="url"
+                autoComplete="off"
+                spellCheck={false}
+                value={state.repoUrl}
+                onValueChange={(value) =>
+                  setState((prevState) => ({ ...prevState, repoUrl: value }))
+                }
+                className="flex grow items-center gap-0.5 self-stretch overflow-hidden rounded-lg border-components-input-border-active bg-components-input-bg-active p-2 text-ellipsis"
+                placeholder="Please enter GitHub repo URL"
+              />
+            </Field>
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="secondary" className="min-w-18" onClick={onClose}>
+              {t(($) => $['installModal.cancel'], { ns: 'plugin' })}
+            </Button>
+            <Button
+              variant="primary"
+              type="submit"
+              className="min-w-18"
+              disabled={!state.repoUrl.trim()}
+            >
+              {t(($) => $['installModal.next'], { ns: 'plugin' })}
+            </Button>
+          </DialogFooter>
+        </Form>
+      ) : (
+        <DialogBody className="flex flex-col items-start gap-4">
           {state.step === InstallStepFromGitHub.selectPackage && (
             <SelectPackage
               updatePayload={updatePayload!}
               repoUrl={state.repoUrl}
               selectedVersion={state.selectedVersion}
               versions={versions}
-              onSelectVersion={item => setState(prevState => ({ ...prevState, selectedVersion: item.value as string }))}
+              onSelectVersion={(item) =>
+                setState((prevState) => ({ ...prevState, selectedVersion: String(item.value) }))
+              }
               selectedPackage={state.selectedPackage}
               packages={packages}
-              onSelectPackage={item => setState(prevState => ({ ...prevState, selectedPackage: item.value as string }))}
+              onSelectPackage={(item) =>
+                setState((prevState) => ({ ...prevState, selectedPackage: String(item.value) }))
+              }
               onUploaded={handleUploaded}
               onFailed={handleUploadFail}
               onBack={handleBack}
             />
           )}
-          {state.step === InstallStepFromGitHub.readyToInstall && (
+          {state.step === InstallStepFromGitHub.readyToInstall && manifest && uniqueIdentifier && (
             <Loaded
-              updatePayload={updatePayload!}
-              uniqueIdentifier={uniqueIdentifier!}
-              payload={manifest as any}
+              updatePayload={updatePayload}
+              uniqueIdentifier={uniqueIdentifier}
+              payload={manifest}
               repoUrl={state.repoUrl}
               selectedVersion={state.selectedVersion}
               selectedPackage={state.selectedPackage}
               onBack={handleBack}
-              onStartToInstall={handleStartToInstall}
+              onStartToInstall={onStartInstalling}
               onInstalled={handleInstalled}
               onFailed={handleFailed}
             />
           )}
-        </div>}
-    </Modal>
+        </DialogBody>
+      )}
+    </>
   )
 }
 

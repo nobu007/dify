@@ -1,7 +1,6 @@
-import { RetryResultPanel } from './retry-log'
-import { IterationResultPanel } from './iteration-log'
-import { LoopResultPanel } from './loop-log'
-import { AgentResultPanel } from './agent-log'
+import type { ReactNode } from 'react'
+import type { ExternalTraceRun } from './external-trace-row'
+import type { TracingPanelProps } from './tracing-panel'
 import type {
   AgentLogItemWithChildren,
   IterationDurationMap,
@@ -9,6 +8,10 @@ import type {
   LoopVariableMap,
   NodeTracing,
 } from '@/types/workflow'
+import AgentResultPanel from './agent-log/agent-result-panel'
+import IterationResultPanel from './iteration-log/iteration-result-panel'
+import LoopResultPanel from './loop-log/loop-result-panel'
+import RetryResultPanel from './retry-log/retry-result-panel'
 
 export type SpecialResultPanelProps = {
   showRetryDetail?: boolean
@@ -29,6 +32,8 @@ export type SpecialResultPanelProps = {
   agentOrToolLogItemStack?: AgentLogItemWithChildren[]
   agentOrToolLogListMap?: Record<string, AgentLogItemWithChildren[]>
   handleShowAgentOrToolLog?: (detail?: AgentLogItemWithChildren) => void
+  externalTraceRun?: ExternalTraceRun
+  renderTracingPanel?: (props: TracingPanelProps) => ReactNode
 }
 const SpecialResultPanel = ({
   showRetryDetail,
@@ -49,48 +54,46 @@ const SpecialResultPanel = ({
   agentOrToolLogItemStack,
   agentOrToolLogListMap,
   handleShowAgentOrToolLog,
+  externalTraceRun,
+  renderTracingPanel,
 }: SpecialResultPanelProps) => {
   return (
-    <div onClick={(e) => {
-      e.stopPropagation()
-      e.nativeEvent.stopImmediatePropagation()
-    }}>
-      {
-        !!showRetryDetail && !!retryResultList?.length && setShowRetryDetailFalse && (
-          <RetryResultPanel
-            list={retryResultList}
-            onBack={setShowRetryDetailFalse}
-          />
-        )
-      }
-      {
-        showIteratingDetail && !!iterationResultList?.length && setShowIteratingDetailFalse && (
-          <IterationResultPanel
-            list={iterationResultList}
-            onBack={setShowIteratingDetailFalse}
-            iterDurationMap={iterationResultDurationMap}
-          />
-        )
-      }
-      {
-        showLoopingDetail && !!loopResultList?.length && setShowLoopingDetailFalse && (
-          <LoopResultPanel
-            list={loopResultList}
-            onBack={setShowLoopingDetailFalse}
-            loopDurationMap={loopResultDurationMap}
-            loopVariableMap={loopResultVariableMap}
-          />
-        )
-      }
-      {
-        !!agentOrToolLogItemStack?.length && agentOrToolLogListMap && handleShowAgentOrToolLog && (
-          <AgentResultPanel
-            agentOrToolLogItemStack={agentOrToolLogItemStack}
-            agentOrToolLogListMap={agentOrToolLogListMap}
-            onShowAgentOrToolLog={handleShowAgentOrToolLog}
-          />
-        )
-      }
+    <div
+      role="presentation"
+      onClick={(e) => {
+        e.stopPropagation()
+        e.nativeEvent.stopImmediatePropagation()
+      }}
+    >
+      {!!showRetryDetail && !!retryResultList?.length && setShowRetryDetailFalse && (
+        <RetryResultPanel list={retryResultList} onBack={setShowRetryDetailFalse} />
+      )}
+      {showIteratingDetail && !!iterationResultList?.length && setShowIteratingDetailFalse && (
+        <IterationResultPanel
+          list={iterationResultList}
+          onBack={setShowIteratingDetailFalse}
+          iterDurationMap={iterationResultDurationMap}
+          externalTraceRun={externalTraceRun}
+          renderTracingPanel={renderTracingPanel}
+        />
+      )}
+      {showLoopingDetail && !!loopResultList?.length && setShowLoopingDetailFalse && (
+        <LoopResultPanel
+          list={loopResultList}
+          onBack={setShowLoopingDetailFalse}
+          loopDurationMap={loopResultDurationMap}
+          loopVariableMap={loopResultVariableMap}
+          externalTraceRun={externalTraceRun}
+          renderTracingPanel={renderTracingPanel}
+        />
+      )}
+      {!!agentOrToolLogItemStack?.length && agentOrToolLogListMap && handleShowAgentOrToolLog && (
+        <AgentResultPanel
+          agentOrToolLogItemStack={agentOrToolLogItemStack}
+          agentOrToolLogListMap={agentOrToolLogListMap}
+          onShowAgentOrToolLog={handleShowAgentOrToolLog}
+        />
+      )}
     </div>
   )
 }

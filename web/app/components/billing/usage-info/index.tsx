@@ -1,71 +1,128 @@
 'use client'
-import type { FC } from 'react'
-import React from 'react'
+import type { MeterTone } from '@langgenius/dify-ui/meter'
+import type { BillingQuota } from '../quota'
+import { cn } from '@langgenius/dify-ui/cn'
 import { useTranslation } from 'react-i18next'
-import ProgressBar from '../progress-bar'
-import { NUM_INFINITE } from '../config'
-import Tooltip from '@/app/components/base/tooltip'
-import cn from '@/utils/classnames'
+import {
+  UsageCard,
+  UsageCardHeader,
+  UsageCardHelp,
+  UsageCardHint,
+  UsageCardIcon,
+  UsageCardLabel,
+  UsageCardMeter,
+  UsageCardTrack,
+  UsageCardValue,
+} from './usage-card'
 
 type Props = {
   className?: string
-  Icon: any
+  iconClassName?: string
   name: string
   tooltip?: string
-  usage: number
-  total: number
+  quota: BillingQuota
+  unlimitedText?: string
   unit?: string
+  // Props for the 50MB threshold display logic
+  storageMode?: boolean
+  storageThreshold?: number
+  storageTooltip?: string
+  isSandboxPlan?: boolean
+  usageUnknown?: boolean
 }
 
-const LOW = 50
-const MIDDLE = 80
-
-const UsageInfo: FC<Props> = ({
+export function UsageInfo({
   className,
-  Icon,
+  iconClassName,
   name,
   tooltip,
-  usage,
-  total,
+  quota,
+  unlimitedText,
   unit = '',
-}) => {
-  const { t } = useTranslation()
+  storageMode = false,
+  storageThreshold = 50,
+  storageTooltip,
+  isSandboxPlan = false,
+  usageUnknown = false,
+}: Props) {
+  const { t } = useTranslation(['billing'])
+  const { usage, limit, resetInDays } = quota
 
-  const percent = usage / total * 100
-  const color = (() => {
-    if (percent < LOW)
-      return 'bg-components-progress-bar-progress-solid'
+  const isUnlimited = limit === 'unlimited'
+  const isStorageThresholdShown = !usageUnknown && !isUnlimited && storageMode
+  const isBelowThreshold = isStorageThresholdShown && usage < storageThreshold
+  const isSandboxFull = isStorageThresholdShown && isSandboxPlan && usage >= storageThreshold
+  const storageHelp = isStorageThresholdShown ? storageTooltip : undefined
 
-    if (percent < MIDDLE)
-      return 'bg-components-progress-warning-progress'
+  const shownUsage = isSandboxFull ? storageThreshold : usage
+  const shownTotal = isUnlimited
+    ? t(($) => $['plansCommon.unlimited'], { ns: 'billing' })
+    : isSandboxFull
+      ? `${storageThreshold} ${unit}`
+      : `${limit}${unit}`
+  const resetText =
+    typeof resetInDays === 'number'
+      ? t(($) => $['usagePage.resetsIn'], { ns: 'billing', count: resetInDays })
+      : undefined
 
-    return 'bg-components-progress-error-progress'
-  })()
+  // Zero count quotas have no remaining capacity; storage keeps its separate limit convention.
+  const isZeroQuota = !storageMode && limit === 0
+  const meterMax = isSandboxFull ? storageThreshold : isUnlimited || limit <= 0 ? 1 : limit
+  const meterValue = isSandboxFull || isZeroQuota ? meterMax : usage
+  const ratio = meterValue / meterMax
+  const tone: MeterTone = ratio >= 1 ? 'error' : ratio >= 0.8 ? 'warning' : 'neutral'
+
   return (
-    <div className={cn('flex flex-col gap-2 rounded-xl bg-components-panel-bg p-4', className)}>
-      <Icon className='h-4 w-4 text-text-tertiary' />
-      <div className='flex items-center gap-1'>
-        <div className='system-xs-medium text-text-tertiary'>{name}</div>
-        {tooltip && (
-          <Tooltip
-            popupContent={
-              <div className='w-[180px]'>
-                {tooltip}
-              </div>
-            }
-          />
+    <UsageCard className={className}>
+      {iconClassName ? <UsageCardIcon className={iconClassName} /> : null}
+      <UsageCardHeader>
+        <UsageCardLabel>{name}</UsageCardLabel>
+        {tooltip || storageHelp ? (
+          <UsageCardHelp>
+            {tooltip ? <p>{tooltip}</p> : null}
+            {storageHelp ? <p>{storageHelp}</p> : null}
+          </UsageCardHelp>
+        ) : null}
+      </UsageCardHeader>
+      <UsageCardValue>
+        {usageUnknown ? (
+          <span>--</span>
+        ) : isUnlimited ? (
+          <span>{unlimitedText ?? shownTotal}</span>
+        ) : (
+          <div className="flex items-center gap-1">
+            <span>{isBelowThreshold ? `< ${storageThreshold}` : shownUsage}</span>
+            {isBelowThreshold && isSandboxPlan ? (
+              <span>{unit}</span>
+            ) : (
+              <>
+                <span className="system-md-regular text-text-quaternary">/</span>
+                <span>{shownTotal}</span>
+              </>
+            )}
+          </div>
         )}
-      </div>
-      <div className='system-md-semibold flex items-center gap-1  text-text-primary'>
-        {usage}
-        <div className='system-md-regular text-text-quaternary'>/</div>
-        <div>{total === NUM_INFINITE ? t('billing.plansCommon.unlimited') : `${total}${unit}`}</div>
-      </div>
-      <ProgressBar
-        percent={percent}
-        color={color}
-      />
-    </div>
+        {resetText ? <UsageCardHint>{resetText}</UsageCardHint> : null}
+      </UsageCardValue>
+      {usageUnknown ? null : isBelowThreshold ? (
+        <UsageCardTrack>
+          <div
+            className={cn(
+              'h-1 rounded-md bg-progress-bar-indeterminate-stripe',
+              isSandboxPlan ? 'w-full' : 'w-7.5',
+            )}
+          />
+        </UsageCardTrack>
+      ) : isUnlimited ? (
+        <UsageCardTrack />
+      ) : (
+        <UsageCardMeter
+          value={meterValue}
+          max={meterMax}
+          tone={tone}
+          aria-valuetext={`${shownUsage} / ${shownTotal}`}
+        />
+      )}
+    </UsageCard>
   )
 }
-export default React.memo(UsageInfo)

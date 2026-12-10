@@ -1,22 +1,14 @@
-import { useCallback, useState } from 'react'
-import produce from 'immer'
-import { useBoolean } from 'ahooks'
-import type {
-  CodeNodeType,
-  OutputVar,
-} from '../../code/types'
-import type {
-  ValueSelector,
-} from '@/app/components/workflow/types'
-import {
-  BlockEnum,
-  VarType,
-} from '@/app/components/workflow/types'
-import {
-  useWorkflow,
-} from '@/app/components/workflow/hooks'
+import type { CodeNodeType, OutputVar } from '../../code/types'
+import type { ValueSelector } from '@/app/components/workflow/types'
+import { useTimeout } from '@langgenius/dify-ui/use-timeout'
+import { isEqual } from 'es-toolkit/predicate'
+import { produce } from 'immer'
+import { useCallback, useRef, useState } from 'react'
 import { ErrorHandleTypeEnum } from '@/app/components/workflow/nodes/_base/components/error-handle/types'
-import { getDefaultValue } from '@/app/components/workflow/nodes/_base/components/error-handle/utils'
+import { mergeDefaultValue } from '@/app/components/workflow/nodes/_base/components/error-handle/utils'
+import { BlockEnum, VarType } from '@/app/components/workflow/types'
+import useInspectVarsCrud from '../../../hooks/use-inspect-vars-crud'
+import { useWorkflow } from '../../../hooks/use-workflow'
 
 type Params<T> = {
   id: string
@@ -34,32 +26,88 @@ function useOutputVarList<T>({
   outputKeyOrders = [],
   onOutputKeyOrdersChange,
 }: Params<T>) {
+  const { renameInspectVarName, deleteInspectVar, nodesWithInspectVars } = useInspectVarsCrud()
+
   const { handleOutVarRenameChange, isVarUsedInNodes, removeUsedVarInNodes } = useWorkflow()
 
-  const handleVarsChange = useCallback((newVars: OutputVar, changedIndex?: number, newKey?: string) => {
-    const newInputs = produce(inputs, (draft: any) => {
-      draft[varKey] = newVars
+  // record the first old name value
+  const oldNamesRef = useRef<Record<string, string>>({})
 
-      if ((inputs as CodeNodeType).type === BlockEnum.Code && (inputs as CodeNodeType).error_strategy === ErrorHandleTypeEnum.defaultValue && varKey === 'outputs')
-        draft.default_value = getDefaultValue(draft as any)
-    })
-    setInputs(newInputs)
+  const renameTimeout = useTimeout()
 
-    if (changedIndex !== undefined) {
-      const newOutputKeyOrders = produce(outputKeyOrders, (draft) => {
-        draft[changedIndex] = newKey!
+  const renameInspectNameWithDebounce = useCallback(
+    (nodeId: string, newName: string) => {
+      renameTimeout.start(500, () => {
+        const oldName = oldNamesRef.current[nodeId]
+        renameInspectVarName(nodeId, oldName!, newName)
+        delete oldNamesRef.current[nodeId]
       })
-      onOutputKeyOrdersChange(newOutputKeyOrders)
-    }
+    },
+    [renameInspectVarName, renameTimeout],
+  )
+  const handleVarsChange = useCallback(
+    (newVars: OutputVar, changedIndex?: number, newKey?: string) => {
+      const oldKey = changedIndex === undefined ? undefined : outputKeyOrders[changedIndex]
+      // A legacy duplicate can still use the old output and its references.
+      const renamedKey =
+        oldKey !== undefined && newKey && !Object.hasOwn(newVars, oldKey)
+          ? { from: oldKey, to: newKey }
+          : undefined
 
-    if (newKey)
-      handleOutVarRenameChange(id, [id, outputKeyOrders[changedIndex!]], [id, newKey])
-  }, [inputs, setInputs, handleOutVarRenameChange, id, outputKeyOrders, varKey, onOutputKeyOrdersChange])
+      const newInputs = produce(inputs, (draft: any) => {
+        draft[varKey] = newVars
+
+        if (
+          (inputs as CodeNodeType).type === BlockEnum.Code &&
+          (inputs as CodeNodeType).error_strategy === ErrorHandleTypeEnum.defaultValue &&
+          varKey === 'outputs'
+        )
+          draft.default_value = mergeDefaultValue(
+            draft,
+            (inputs as CodeNodeType).default_value,
+            renamedKey,
+          )
+      })
+      setInputs(newInputs)
+
+      if (changedIndex !== undefined) {
+        const newOutputKeyOrders = produce(outputKeyOrders, (draft) => {
+          draft[changedIndex] = newKey!
+        })
+        onOutputKeyOrdersChange(newOutputKeyOrders)
+      }
+
+      if (renamedKey) {
+        handleOutVarRenameChange(id, [id, renamedKey.from], [id, renamedKey.to])
+        if (!(id in oldNamesRef.current)) oldNamesRef.current[id] = renamedKey.from
+        renameInspectNameWithDebounce(id, renamedKey.to)
+      } else if (changedIndex === undefined) {
+        const previousVars = (inputs as Record<string, OutputVar>)[varKey]
+        const inspectVars = nodesWithInspectVars.find((node) => node.nodeId === id)?.vars ?? []
+        for (const [name, output] of Object.entries(newVars)) {
+          if (isEqual(previousVars?.[name], output)) continue
+          const inspectVar = inspectVars.find((variable) => variable.name === name)
+          if (inspectVar) deleteInspectVar(id, inspectVar.id)
+        }
+      }
+    },
+    [
+      inputs,
+      setInputs,
+      varKey,
+      outputKeyOrders,
+      onOutputKeyOrdersChange,
+      handleOutVarRenameChange,
+      id,
+      renameInspectNameWithDebounce,
+      nodesWithInspectVars,
+      deleteInspectVar,
+    ],
+  )
 
   const generateNewKey = useCallback(() => {
     let keyIndex = Object.keys((inputs as any)[varKey]).length + 1
-    while (((inputs as any)[varKey])[`var_${keyIndex}`])
-      keyIndex++
+    while ((inputs as any)[varKey][`var_${keyIndex}`]) keyIndex++
     return `var_${keyIndex}`
   }, [inputs, varKey])
   const handleAddVariable = useCallback(() => {
@@ -73,47 +121,91 @@ function useOutputVarList<T>({
         },
       }
 
-      if ((inputs as CodeNodeType).type === BlockEnum.Code && (inputs as CodeNodeType).error_strategy === ErrorHandleTypeEnum.defaultValue && varKey === 'outputs')
-        draft.default_value = getDefaultValue(draft as any)
+      if (
+        (inputs as CodeNodeType).type === BlockEnum.Code &&
+        (inputs as CodeNodeType).error_strategy === ErrorHandleTypeEnum.defaultValue &&
+        varKey === 'outputs'
+      )
+        draft.default_value = mergeDefaultValue(draft, (inputs as CodeNodeType).default_value)
     })
     setInputs(newInputs)
     onOutputKeyOrdersChange([...outputKeyOrders, newKey])
   }, [generateNewKey, inputs, setInputs, onOutputKeyOrdersChange, outputKeyOrders, varKey])
 
-  const [isShowRemoveVarConfirm, {
-    setTrue: showRemoveVarConfirm,
-    setFalse: hideRemoveVarConfirm,
-  }] = useBoolean(false)
+  const [isShowRemoveVarConfirm, setIsShowRemoveVarConfirm] = useState(false)
   const [removedVar, setRemovedVar] = useState<ValueSelector>([])
+  const [removedIndex, setRemovedIndex] = useState(-1)
+
+  const removeOutputVariable = useCallback(
+    (index: number) => {
+      const key = outputKeyOrders[index]!
+
+      const newOutputKeyOrders = outputKeyOrders.filter((_, i) => i !== index)
+      const newInputs = produce(inputs, (draft: any) => {
+        // Only delete from outputs when no remaining entry shares this name
+        if (!newOutputKeyOrders.includes(key)) delete draft[varKey][key]
+
+        if (
+          (inputs as CodeNodeType).type === BlockEnum.Code &&
+          (inputs as CodeNodeType).error_strategy === ErrorHandleTypeEnum.defaultValue &&
+          varKey === 'outputs'
+        )
+          draft.default_value = mergeDefaultValue(draft, (inputs as CodeNodeType).default_value)
+      })
+      setInputs(newInputs)
+      onOutputKeyOrdersChange(newOutputKeyOrders)
+
+      if (!newOutputKeyOrders.includes(key)) {
+        const varId = nodesWithInspectVars
+          .find((node) => node.nodeId === id)
+          ?.vars.find((varItem) => {
+            return varItem.name === key
+          })?.id
+        if (varId) deleteInspectVar(id, varId)
+      }
+    },
+    [
+      outputKeyOrders,
+      id,
+      inputs,
+      setInputs,
+      onOutputKeyOrdersChange,
+      nodesWithInspectVars,
+      deleteInspectVar,
+      varKey,
+    ],
+  )
+
   const removeVarInNode = useCallback(() => {
+    // The confirmation only covers variables that other nodes still reference,
+    // the row itself has to be removed from this node as well.
+    removeOutputVariable(removedIndex)
     removeUsedVarInNodes(removedVar)
-    hideRemoveVarConfirm()
-  }, [hideRemoveVarConfirm, removeUsedVarInNodes, removedVar])
-  const handleRemoveVariable = useCallback((index: number) => {
-    const key = outputKeyOrders[index]
+    setIsShowRemoveVarConfirm(false)
+  }, [removeOutputVariable, removedIndex, removeUsedVarInNodes, removedVar])
 
-    if (isVarUsedInNodes([id, key])) {
-      showRemoveVarConfirm()
-      setRemovedVar([id, key])
-      return
-    }
+  const handleRemoveVariable = useCallback(
+    (index: number) => {
+      const key = outputKeyOrders[index]!
 
-    const newInputs = produce(inputs, (draft: any) => {
-      delete draft[varKey][key]
+      if (isVarUsedInNodes([id, key])) {
+        setRemovedIndex(index)
+        setIsShowRemoveVarConfirm(true)
+        setRemovedVar([id, key])
+        return
+      }
 
-      if ((inputs as CodeNodeType).type === BlockEnum.Code && (inputs as CodeNodeType).error_strategy === ErrorHandleTypeEnum.defaultValue && varKey === 'outputs')
-        draft.default_value = getDefaultValue(draft as any)
-    })
-    setInputs(newInputs)
-    onOutputKeyOrdersChange(outputKeyOrders.filter((_, i) => i !== index))
-  }, [outputKeyOrders, isVarUsedInNodes, id, inputs, setInputs, onOutputKeyOrdersChange, showRemoveVarConfirm, varKey])
+      removeOutputVariable(index)
+    },
+    [outputKeyOrders, isVarUsedInNodes, id, removeOutputVariable],
+  )
 
   return {
     handleVarsChange,
     handleAddVariable,
     handleRemoveVariable,
     isShowRemoveVarConfirm,
-    hideRemoveVarConfirm,
+    hideRemoveVarConfirm: () => setIsShowRemoveVarConfirm(false),
     onRemoveVarConfirm: removeVarInNode,
   }
 }

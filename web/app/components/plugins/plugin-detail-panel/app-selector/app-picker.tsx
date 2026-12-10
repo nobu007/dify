@@ -1,123 +1,178 @@
 'use client'
-import type { FC } from 'react'
-import React, { useMemo } from 'react'
-import { useState } from 'react'
-import {
-  PortalToFollowElem,
-  PortalToFollowElemContent,
-  PortalToFollowElemTrigger,
-} from '@/app/components/base/portal-to-follow-elem'
-import type {
-  OffsetOptions,
-  Placement,
-} from '@floating-ui/react'
-import Input from '@/app/components/base/input'
-import AppIcon from '@/app/components/base/app-icon'
-import type { App } from '@/types/app'
 
-type Props = {
-  appList: App[]
-  scope: string
-  disabled: boolean
-  trigger: React.ReactNode
-  placement?: Placement
-  offset?: OffsetOptions
-  isShow: boolean
-  onShowChange: (isShow: boolean) => void
-  onSelect: (app: App) => void
+import type { AppPartial } from '@dify/contracts/api/console/apps/types.gen'
+import { Button } from '@langgenius/dify-ui/button'
+import {
+  Combobox,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxInputGroup,
+  ComboboxItem,
+  ComboboxItemText,
+  ComboboxList,
+  ComboboxStatus,
+} from '@langgenius/dify-ui/combobox'
+import {
+  ScrollArea,
+  ScrollAreaContent,
+  ScrollAreaScrollbar,
+  ScrollAreaThumb,
+  ScrollAreaViewport,
+} from '@langgenius/dify-ui/scroll-area'
+import { useInfiniteQuery } from '@tanstack/react-query'
+import { useDebouncedValue } from 'foxact/use-debounced-value'
+import { useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import AppIcon from '@/app/components/base/app-icon'
+import { appListOptions } from './app-list-query'
+
+type AppPickerProps = {
+  value: AppPartial | null
+  onSelect: (app: AppPartial) => void
 }
 
-const AppPicker: FC<Props> = ({
-  scope,
-  appList,
-  disabled,
-  trigger,
-  placement = 'right-start',
-  offset = 0,
-  isShow,
-  onShowChange,
-  onSelect,
-}) => {
-  const [searchText, setSearchText] = useState('')
-  const filteredAppList = useMemo(() => {
-    return (appList || [])
-      .filter(app => app.name.toLowerCase().includes(searchText.toLowerCase()))
-      .filter(app => (app.mode !== 'advanced-chat' && app.mode !== 'workflow') || !!app.workflow)
-      .filter(app => scope === 'all'
-      || (scope === 'completion' && app.mode === 'completion')
-      || (scope === 'workflow' && app.mode === 'workflow')
-      || (scope === 'chat' && app.mode === 'advanced-chat')
-      || (scope === 'chat' && app.mode === 'agent-chat')
-      || (scope === 'chat' && app.mode === 'chat'))
-  }, [appList, scope, searchText])
-  const getAppType = (app: App) => {
-    switch (app.mode) {
-      case 'advanced-chat':
-        return 'chatflow'
-      case 'agent-chat':
-        return 'agent'
-      case 'chat':
-        return 'chat'
-      case 'completion':
-        return 'completion'
-      case 'workflow':
-        return 'workflow'
-    }
+function getAppTypeLabel(app: AppPartial) {
+  switch (app.mode) {
+    case 'advanced-chat':
+      return 'chatflow'
+    case 'agent-chat':
+      return 'agent'
+    case 'chat':
+      return 'chat'
+    case 'completion':
+      return 'completion'
+    case 'workflow':
+      return 'workflow'
+    default:
+      return app.mode
   }
+}
 
-  const handleTriggerClick = () => {
-    if (disabled) return
-    onShowChange(true)
-  }
-
+function AppPickerOption({ app }: { app: AppPartial }) {
   return (
-    <PortalToFollowElem
-      placement={placement}
-      offset={offset}
-      open={isShow}
-      onOpenChange={onShowChange}
+    <ComboboxItem
+      key={app.id}
+      value={app}
+      className="grid-cols-[minmax(0,1fr)_auto] gap-3 py-1 ps-2 pe-3"
     >
-      <PortalToFollowElemTrigger
-        onClick={handleTriggerClick}
-      >
-        {trigger}
-      </PortalToFollowElemTrigger>
-
-      <PortalToFollowElemContent className='z-[1000]'>
-        <div className="relative min-h-20 w-[356px] rounded-xl border-[0.5px] border-components-panel-border bg-components-panel-bg-blur shadow-lg backdrop-blur-sm">
-          <div className='p-2 pb-1'>
-            <Input
-              showLeftIcon
-              showClearIcon
-              value={searchText}
-              onChange={e => setSearchText(e.target.value)}
-              onClear={() => setSearchText('')}
-            />
-          </div>
-          <div className='p-1'>
-            {filteredAppList.map(app => (
-              <div
-                key={app.id}
-                className='flex cursor-pointer items-center gap-3 rounded-lg py-1 pl-2 pr-3 hover:bg-state-base-hover'
-                onClick={() => onSelect(app)}
-              >
-                <AppIcon
-                  className='shrink-0'
-                  size='xs'
-                  iconType={app.icon_type}
-                  icon={app.icon}
-                  background={app.icon_background}
-                  imageUrl={app.icon_url}
-                />
-                <div title={app.name} className='system-sm-medium grow text-components-input-text-filled'>{app.name}</div>
-                <div className='system-2xs-medium-uppercase shrink-0 text-text-tertiary'>{getAppType(app)}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </PortalToFollowElemContent>
-    </PortalToFollowElem>
+      <ComboboxItemText className="flex items-center gap-3">
+        <AppIcon className="shrink-0" size="xs" icon={app} />
+        <span className="min-w-0 grow truncate system-sm-medium text-components-input-text-filled">
+          <span className="me-1">{app.name}</span>
+          <span className="text-text-tertiary">({app.id.slice(0, 8)})</span>
+        </span>
+      </ComboboxItemText>
+      <span className="shrink-0 system-2xs-medium-uppercase text-text-tertiary">
+        {getAppTypeLabel(app)}
+      </span>
+    </ComboboxItem>
   )
 }
 
-export default React.memo(AppPicker)
+export function AppPicker({ value, onSelect }: AppPickerProps) {
+  const { t } = useTranslation(['app', 'common', 'workflow'])
+  const [searchText, setSearchText] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const debouncedSearchText = useDebouncedValue(searchText, 500)
+  const {
+    data,
+    isPending,
+    isError,
+    isFetching,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    fetchNextPage,
+    hasNextPage,
+    refetch,
+  } = useInfiniteQuery(appListOptions(debouncedSearchText))
+  const isDebouncing = searchText !== debouncedSearchText
+  const isLoading = isDebouncing || isPending
+  const showError = !isDebouncing && isError
+  const apps =
+    isLoading || (showError && !isFetchNextPageError)
+      ? []
+      : (data?.pages.flatMap((page) => page.data) ?? [])
+
+  return (
+    <Combobox<AppPartial>
+      inline
+      open
+      items={apps}
+      inputValue={searchText}
+      onInputValueChange={setSearchText}
+      onValueChange={(app) => {
+        if (app) onSelect(app)
+      }}
+      itemToStringLabel={(app) => app.name}
+      filter={null}
+      value={value}
+      isItemEqualToValue={(app, selectedApp) => app.id === selectedApp.id}
+    >
+      <ComboboxInputGroup className="mx-1 mt-1 w-auto">
+        <span className="i-ri-search-line size-4 shrink-0 text-text-tertiary" aria-hidden />
+        <ComboboxInput
+          ref={inputRef}
+          aria-label={t(($) => $['appSelector.searchPlaceholder'], { ns: 'app' })}
+          placeholder={t(($) => $['appSelector.searchPlaceholder'], { ns: 'app' })}
+        />
+      </ComboboxInputGroup>
+      <ScrollArea className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <ScrollAreaViewport
+          className="h-auto min-h-0 flex-1"
+          role="region"
+          aria-label={t(($) => $['appSelector.label'], { ns: 'app' })}
+          style={{ overflowX: 'hidden' }}
+        >
+          <ScrollAreaContent className="p-1" style={{ minWidth: 0 }}>
+            <ComboboxStatus>
+              {isLoading || isFetchingNextPage ? t(($) => $.loading, { ns: 'common' }) : null}
+            </ComboboxStatus>
+            <ComboboxList<AppPartial> className="max-h-none overflow-visible p-0">
+              {(app) => <AppPickerOption key={app.id} app={app} />}
+            </ComboboxList>
+            <ComboboxEmpty>
+              {!isLoading && !showError ? t(($) => $.noData, { ns: 'common' }) : null}
+            </ComboboxEmpty>
+            {showError && (
+              <div className="flex flex-col items-center gap-1 px-3 py-2">
+                <span role="status" className="system-xs-regular text-text-tertiary">
+                  {t(($) => $['dynamicSelect.error'], { ns: 'common' })}
+                </span>
+                <Button
+                  size="small"
+                  variant="ghost"
+                  disabled={isFetching}
+                  onClick={() => {
+                    inputRef.current?.focus()
+                    if (isFetchNextPageError) void fetchNextPage()
+                    else void refetch()
+                  }}
+                >
+                  {t(($) => $['operation.retry'], { ns: 'common' })}
+                </Button>
+              </div>
+            )}
+            {!isLoading && !showError && hasNextPage && (
+              <div className="flex justify-center px-3 py-2">
+                <Button
+                  size="small"
+                  disabled={isFetchingNextPage}
+                  onClick={() => {
+                    void fetchNextPage()
+                  }}
+                >
+                  {isFetchingNextPage
+                    ? t(($) => $.loading, { ns: 'common' })
+                    : t(($) => $['common.loadMore'], { ns: 'workflow' })}
+                </Button>
+              </div>
+            )}
+          </ScrollAreaContent>
+        </ScrollAreaViewport>
+        <ScrollAreaScrollbar>
+          <ScrollAreaThumb />
+        </ScrollAreaScrollbar>
+      </ScrollArea>
+    </Combobox>
+  )
+}

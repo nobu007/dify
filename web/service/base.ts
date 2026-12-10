@@ -1,597 +1,262 @@
-import { API_PREFIX, IS_CE_EDITION, PUBLIC_API_PREFIX } from '@/config'
-import { refreshAccessTokenOrRelogin } from './refresh-token'
-import Toast from '@/app/components/base/toast'
-import { basePath } from '@/utils/var'
-import type { AnnotationReply, MessageEnd, MessageReplace, ThoughtItem } from '@/app/components/base/chat/chat/type'
-import type { VisionFile } from '@/types/app'
-import type {
-  AgentLogResponse,
-  IterationFinishedResponse,
-  IterationNextResponse,
-  IterationStartedResponse,
-  LoopFinishedResponse,
-  LoopNextResponse,
-  LoopStartedResponse,
-  NodeFinishedResponse,
-  NodeStartedResponse,
-  ParallelBranchFinishedResponse,
-  ParallelBranchStartedResponse,
-  TextChunkResponse,
-  TextReplaceResponse,
-  WorkflowFinishedResponse,
-  WorkflowStartedResponse,
-} from '@/types/workflow'
-import { removeAccessToken } from '@/app/components/share/utils'
-import type { FetchOptionType, ResponseError } from './fetch'
-import { ContentType, base, baseOptions, getAccessToken } from './fetch'
+// oxlint-disable-next-line no-restricted-imports -- Internal transport delegates low-level HTTP execution to ./fetch.
+import type { IOtherOptions } from './fetch'
+import type { RequestGuard } from './request-guard'
+import { ORPCError } from '@orpc/client'
+import { discardRegistrationSessionState } from '@/app/components/base/amplitude/registration-session-state'
 import { asyncRunSafe } from '@/utils'
+import { isClient } from '@/utils/client'
+import { resolveLoginRedirectTarget } from '@/utils/login-redirect'
+import { basePath } from '@/utils/var'
+// oxlint-disable-next-line no-restricted-imports -- Internal transport delegates low-level HTTP execution to ./fetch.
+import { base } from './fetch'
+import { markErrorHandled } from './handled-error'
+import { getBootstrapRedirectPath, isTransientHttpError } from './http-error'
+import { refreshAccessTokenOrReLogin } from './refresh-token'
+import { captureRequestGuard } from './request-guard'
+import { resolveWebAppAddress } from './webapp-address'
+import {
+  beginWebAppAuthorizationRecovery,
+  captureWebAppAuthSession,
+  clearWebAppPassport,
+  completeWebAppAuthorizationRecovery,
+  getWebAppLoginMode,
+} from './webapp-auth'
+
 const TIME_OUT = 100000
 
-export type IOnDataMoreInfo = {
-  conversationId?: string
-  taskId?: string
-  messageId: string
-  errorMessage?: string
-  errorCode?: string
-}
+const canRecoverWebAppAuthorization = (guard: RequestGuard | undefined) =>
+  guard?.isActive() !== false
 
-export type IOnData = (message: string, isFirstMessage: boolean, moreInfo: IOnDataMoreInfo) => void
-export type IOnThought = (though: ThoughtItem) => void
-export type IOnFile = (file: VisionFile) => void
-export type IOnMessageEnd = (messageEnd: MessageEnd) => void
-export type IOnMessageReplace = (messageReplace: MessageReplace) => void
-export type IOnAnnotationReply = (messageReplace: AnnotationReply) => void
-export type IOnCompleted = (hasError?: boolean, errorMessage?: string) => void
-export type IOnError = (msg: string, code?: string) => void
+const isWebAppAuthorizationEndpoint = (url: string) =>
+  /\/(?:login(?:\/|\?|$)|passport(?:\?|$))/.test(url)
 
-export type IOnWorkflowStarted = (workflowStarted: WorkflowStartedResponse) => void
-export type IOnWorkflowFinished = (workflowFinished: WorkflowFinishedResponse) => void
-export type IOnNodeStarted = (nodeStarted: NodeStartedResponse) => void
-export type IOnNodeFinished = (nodeFinished: NodeFinishedResponse) => void
-export type IOnIterationStarted = (workflowStarted: IterationStartedResponse) => void
-export type IOnIterationNext = (workflowStarted: IterationNextResponse) => void
-export type IOnNodeRetry = (nodeFinished: NodeFinishedResponse) => void
-export type IOnIterationFinished = (workflowFinished: IterationFinishedResponse) => void
-export type IOnParallelBranchStarted = (parallelBranchStarted: ParallelBranchStartedResponse) => void
-export type IOnParallelBranchFinished = (parallelBranchFinished: ParallelBranchFinishedResponse) => void
-export type IOnTextChunk = (textChunk: TextChunkResponse) => void
-export type IOnTTSChunk = (messageId: string, audioStr: string, audioType?: string) => void
-export type IOnTTSEnd = (messageId: string, audioStr: string, audioType?: string) => void
-export type IOnTextReplace = (textReplace: TextReplaceResponse) => void
-export type IOnLoopStarted = (workflowStarted: LoopStartedResponse) => void
-export type IOnLoopNext = (workflowStarted: LoopNextResponse) => void
-export type IOnLoopFinished = (workflowFinished: LoopFinishedResponse) => void
-export type IOnAgentLog = (agentLog: AgentLogResponse) => void
-
-export type IOtherOptions = {
-  isPublicAPI?: boolean
-  isMarketplaceAPI?: boolean
-  bodyStringify?: boolean
-  needAllResponseContent?: boolean
-  deleteContentType?: boolean
-  silent?: boolean
-  onData?: IOnData // for stream
-  onThought?: IOnThought
-  onFile?: IOnFile
-  onMessageEnd?: IOnMessageEnd
-  onMessageReplace?: IOnMessageReplace
-  onError?: IOnError
-  onCompleted?: IOnCompleted // for stream
-  getAbortController?: (abortController: AbortController) => void
-
-  onWorkflowStarted?: IOnWorkflowStarted
-  onWorkflowFinished?: IOnWorkflowFinished
-  onNodeStarted?: IOnNodeStarted
-  onNodeFinished?: IOnNodeFinished
-  onIterationStart?: IOnIterationStarted
-  onIterationNext?: IOnIterationNext
-  onIterationFinish?: IOnIterationFinished
-  onNodeRetry?: IOnNodeRetry
-  onParallelBranchStarted?: IOnParallelBranchStarted
-  onParallelBranchFinished?: IOnParallelBranchFinished
-  onTextChunk?: IOnTextChunk
-  onTTSChunk?: IOnTTSChunk
-  onTTSEnd?: IOnTTSEnd
-  onTextReplace?: IOnTextReplace
-  onLoopStart?: IOnLoopStarted
-  onLoopNext?: IOnLoopNext
-  onLoopFinish?: IOnLoopFinished
-  onAgentLog?: IOnAgentLog
-}
-
-function unicodeToChar(text: string) {
-  if (!text)
-    return ''
-
-  return text.replace(/\\u[0-9a-f]{4}/g, (_match, p1) => {
-    return String.fromCharCode(Number.parseInt(p1, 16))
-  })
-}
-
-function requiredWebSSOLogin(message?: string) {
-  removeAccessToken()
-  const params = new URLSearchParams()
-  params.append('redirect_url', globalThis.location.pathname)
-  if (message)
-    params.append('message', message)
-  globalThis.location.href = `/webapp-signin?${params.toString()}`
-}
-
-export function format(text: string) {
-  let res = text.trim()
-  if (res.startsWith('\n'))
-    res = res.replace('\n', '')
-
-  return res.replaceAll('\n', '<br/>').replaceAll('```', '')
-}
-
-const handleStream = (
-  response: Response,
-  onData: IOnData,
-  onCompleted?: IOnCompleted,
-  onThought?: IOnThought,
-  onMessageEnd?: IOnMessageEnd,
-  onMessageReplace?: IOnMessageReplace,
-  onFile?: IOnFile,
-  onWorkflowStarted?: IOnWorkflowStarted,
-  onWorkflowFinished?: IOnWorkflowFinished,
-  onNodeStarted?: IOnNodeStarted,
-  onNodeFinished?: IOnNodeFinished,
-  onIterationStart?: IOnIterationStarted,
-  onIterationNext?: IOnIterationNext,
-  onIterationFinish?: IOnIterationFinished,
-  onLoopStart?: IOnLoopStarted,
-  onLoopNext?: IOnLoopNext,
-  onLoopFinish?: IOnLoopFinished,
-  onNodeRetry?: IOnNodeRetry,
-  onParallelBranchStarted?: IOnParallelBranchStarted,
-  onParallelBranchFinished?: IOnParallelBranchFinished,
-  onTextChunk?: IOnTextChunk,
-  onTTSChunk?: IOnTTSChunk,
-  onTTSEnd?: IOnTTSEnd,
-  onTextReplace?: IOnTextReplace,
-  onAgentLog?: IOnAgentLog,
+const recoverWebAppAuthorization = (
+  error: { code?: string | number; message?: string; reason?: unknown },
+  url?: string,
 ) => {
-  if (!response.ok)
-    throw new Error('Network response was not ok')
+  const address = resolveWebAppAddress()
+  if (
+    !address ||
+    (address.kind !== 'environment' && getWebAppLoginMode(address) !== 'end_user') ||
+    (error.reason !== 'APPDEPLOY_UNAUTHORIZED' && error.code !== 'unauthorized') ||
+    (url && isWebAppAuthorizationEndpoint(url))
+  )
+    return false
 
-  const reader = response.body?.getReader()
-  const decoder = new TextDecoder('utf-8')
-  let buffer = ''
-  let bufferObj: Record<string, any>
-  let isFirstMessage = true
-  function read() {
-    let hasError = false
-    reader?.read().then((result: any) => {
-      if (result.done) {
-        onCompleted && onCompleted()
-        return
-      }
-      buffer += decoder.decode(result.value, { stream: true })
-      const lines = buffer.split('\n')
-      try {
-        lines.forEach((message) => {
-          if (message.startsWith('data: ')) { // check if it starts with data:
-            try {
-              bufferObj = JSON.parse(message.substring(6)) as Record<string, any>// remove data: and parse as json
-            }
-            catch {
-              // mute handle message cut off
-              onData('', isFirstMessage, {
-                conversationId: bufferObj?.conversation_id,
-                messageId: bufferObj?.message_id,
-              })
-              return
-            }
-            if (bufferObj.status === 400 || !bufferObj.event) {
-              onData('', false, {
-                conversationId: undefined,
-                messageId: '',
-                errorMessage: bufferObj?.message,
-                errorCode: bufferObj?.code,
-              })
-              hasError = true
-              onCompleted?.(true, bufferObj?.message)
-              return
-            }
-            if (bufferObj.event === 'message' || bufferObj.event === 'agent_message') {
-              // can not use format here. Because message is splitted.
-              onData(unicodeToChar(bufferObj.answer), isFirstMessage, {
-                conversationId: bufferObj.conversation_id,
-                taskId: bufferObj.task_id,
-                messageId: bufferObj.id,
-              })
-              isFirstMessage = false
-            }
-            else if (bufferObj.event === 'agent_thought') {
-              onThought?.(bufferObj as ThoughtItem)
-            }
-            else if (bufferObj.event === 'message_file') {
-              onFile?.(bufferObj as VisionFile)
-            }
-            else if (bufferObj.event === 'message_end') {
-              onMessageEnd?.(bufferObj as MessageEnd)
-            }
-            else if (bufferObj.event === 'message_replace') {
-              onMessageReplace?.(bufferObj as MessageReplace)
-            }
-            else if (bufferObj.event === 'workflow_started') {
-              onWorkflowStarted?.(bufferObj as WorkflowStartedResponse)
-            }
-            else if (bufferObj.event === 'workflow_finished') {
-              onWorkflowFinished?.(bufferObj as WorkflowFinishedResponse)
-            }
-            else if (bufferObj.event === 'node_started') {
-              onNodeStarted?.(bufferObj as NodeStartedResponse)
-            }
-            else if (bufferObj.event === 'node_finished') {
-              onNodeFinished?.(bufferObj as NodeFinishedResponse)
-            }
-            else if (bufferObj.event === 'iteration_started') {
-              onIterationStart?.(bufferObj as IterationStartedResponse)
-            }
-            else if (bufferObj.event === 'iteration_next') {
-              onIterationNext?.(bufferObj as IterationNextResponse)
-            }
-            else if (bufferObj.event === 'iteration_completed') {
-              onIterationFinish?.(bufferObj as IterationFinishedResponse)
-            }
-            else if (bufferObj.event === 'loop_started') {
-              onLoopStart?.(bufferObj as LoopStartedResponse)
-            }
-            else if (bufferObj.event === 'loop_next') {
-              onLoopNext?.(bufferObj as LoopNextResponse)
-            }
-            else if (bufferObj.event === 'loop_completed') {
-              onLoopFinish?.(bufferObj as LoopFinishedResponse)
-            }
-            else if (bufferObj.event === 'node_retry') {
-              onNodeRetry?.(bufferObj as NodeFinishedResponse)
-            }
-            else if (bufferObj.event === 'parallel_branch_started') {
-              onParallelBranchStarted?.(bufferObj as ParallelBranchStartedResponse)
-            }
-            else if (bufferObj.event === 'parallel_branch_finished') {
-              onParallelBranchFinished?.(bufferObj as ParallelBranchFinishedResponse)
-            }
-            else if (bufferObj.event === 'text_chunk') {
-              onTextChunk?.(bufferObj as TextChunkResponse)
-            }
-            else if (bufferObj.event === 'text_replace') {
-              onTextReplace?.(bufferObj as TextReplaceResponse)
-            }
-            else if (bufferObj.event === 'agent_log') {
-              onAgentLog?.(bufferObj as AgentLogResponse)
-            }
-            else if (bufferObj.event === 'tts_message') {
-              onTTSChunk?.(bufferObj.message_id, bufferObj.audio, bufferObj.audio_type)
-            }
-            else if (bufferObj.event === 'tts_message_end') {
-              onTTSEnd?.(bufferObj.message_id, bufferObj.audio)
-            }
-          }
-        })
-        buffer = lines[lines.length - 1]
-      }
-      catch (e) {
-        onData('', false, {
-          conversationId: undefined,
-          messageId: '',
-          errorMessage: `${e}`,
-        })
-        hasError = true
-        onCompleted?.(true, e as string)
-        return
-      }
-      if (!hasError)
-        read()
-    })
+  if (!beginWebAppAuthorizationRecovery(address)) {
+    if (address.kind === 'environment') {
+      requiredWebSSOLogin(error.message, 403)
+      return true
+    }
+    return false
   }
-  read()
+
+  clearWebAppPassport(address)
+  window.location.reload()
+  return true
+}
+
+const handleWebAppAuthorizationError = (
+  error: { code?: string | number; message?: string; reason?: unknown },
+  url?: string,
+) => {
+  if (
+    error.reason === 'APPDEPLOY_WEB_APP_ACCESS_DENIED' ||
+    error.code === 'web_app_access_denied'
+  ) {
+    requiredWebSSOLogin(error.message, 403)
+    return true
+  }
+  return recoverWebAppAuthorization(error, url)
+}
+
+const discardRegistrationStateForConsoleAuthBoundary = ({ isPublicAPI }: IOtherOptions) => {
+  if (isPublicAPI) return
+  discardRegistrationSessionState()
+}
+
+function jumpTo(url: string) {
+  if (!url || !isClient) return
+  const targetPath = new URL(url, window.location.origin).pathname
+  if (targetPath === window.location.pathname) return
+  window.location.href = url
+}
+
+const OAUTH_AUTHORIZE_PATH = '/account/oauth/authorize'
+const SIGNIN_PATH = '/signin'
+
+export const buildSigninUrlWithRedirect = (): string => {
+  const loginUrl = `${isClient ? window.location.origin : ''}${basePath}/signin`
+  if (!isClient) return loginUrl
+
+  const signinPath = `${basePath}${SIGNIN_PATH}`
+  if (window.location.pathname === signinPath || window.location.pathname === `${signinPath}/`)
+    return loginUrl
+
+  if (window.location.pathname.includes(OAUTH_AUTHORIZE_PATH)) {
+    const currentUrl = window.location.href
+    return `${loginUrl}?redirect_url=${encodeURIComponent(currentUrl)}`
+  }
+
+  const currentTarget = resolveLoginRedirectTarget(
+    `${window.location.pathname}${window.location.search}${window.location.hash}`,
+    { allowSameOriginAbsolute: false },
+  )
+  if (!currentTarget || currentTarget.kind !== 'internal') return loginUrl
+
+  return `${loginUrl}?redirect_url=${encodeURIComponent(currentTarget.href)}`
+}
+
+const WBB_APP_LOGIN_PATH = '/webapp-signin'
+
+export function isWebAppSigninPath(pathname: string) {
+  const basePathSegment = basePath.replace(/^\/+|\/+$/g, '')
+  const signinPath = `${basePathSegment ? `/${basePathSegment}` : ''}${WBB_APP_LOGIN_PATH}`
+  return pathname === signinPath || pathname === `${signinPath}/`
+}
+
+export function buildWebAppSigninUrlWithRedirect(
+  origin: string,
+  pathname: string,
+  search: string,
+  message?: string,
+  code?: number,
+) {
+  const params = new URLSearchParams()
+  params.set('redirect_url', `${pathname}${search}`)
+  if (message) params.set('message', message)
+  if (code) params.set('code', String(code))
+
+  return `${origin}${basePath}${WBB_APP_LOGIN_PATH}?${params.toString()}`
+}
+
+function requiredWebSSOLogin(message?: string, code?: number) {
+  if (!isClient) return
+
+  // prevent redirect loop
+  if (isWebAppSigninPath(window.location.pathname)) return
+
+  window.location.href = buildWebAppSigninUrlWithRedirect(
+    window.location.origin,
+    window.location.pathname,
+    window.location.search,
+    message,
+    code,
+  )
 }
 
 const baseFetch = base
 
-export const upload = async (options: any, isPublicAPI?: boolean, url?: string, searchParams?: string): Promise<any> => {
-  const urlPrefix = isPublicAPI ? PUBLIC_API_PREFIX : API_PREFIX
-  const token = await getAccessToken(isPublicAPI)
-  const defaultOptions = {
-    method: 'POST',
-    url: (url ? `${urlPrefix}${url}` : `${urlPrefix}/files/upload`) + (searchParams || ''),
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-    data: {},
-  }
-  options = {
-    ...defaultOptions,
-    ...options,
-    headers: { ...defaultOptions.headers, ...options.headers },
-  }
-  return new Promise((resolve, reject) => {
-    const xhr = options.xhr
-    xhr.open(options.method, options.url)
-    for (const key in options.headers)
-      xhr.setRequestHeader(key, options.headers[key])
-
-    xhr.withCredentials = true
-    xhr.responseType = 'json'
-    xhr.onreadystatechange = function () {
-      if (xhr.readyState === 4) {
-        if (xhr.status === 201)
-          resolve(xhr.response)
-        else
-          reject(xhr)
-      }
-    }
-    xhr.upload.onprogress = options.onprogress
-    xhr.send(options.data)
-  })
-}
-
-export const ssePost = async (
-  url: string,
-  fetchOptions: FetchOptionType,
-  otherOptions: IOtherOptions,
-) => {
-  const {
-    isPublicAPI = false,
-    onData,
-    onCompleted,
-    onThought,
-    onFile,
-    onMessageEnd,
-    onMessageReplace,
-    onWorkflowStarted,
-    onWorkflowFinished,
-    onNodeStarted,
-    onNodeFinished,
-    onIterationStart,
-    onIterationNext,
-    onIterationFinish,
-    onNodeRetry,
-    onParallelBranchStarted,
-    onParallelBranchFinished,
-    onTextChunk,
-    onTTSChunk,
-    onTTSEnd,
-    onTextReplace,
-    onAgentLog,
-    onError,
-    getAbortController,
-    onLoopStart,
-    onLoopNext,
-    onLoopFinish,
-  } = otherOptions
-  const abortController = new AbortController()
-
-  const token = localStorage.getItem('console_token')
-
-  const options = Object.assign({}, baseOptions, {
-    method: 'POST',
-    signal: abortController.signal,
-    headers: new Headers({
-      Authorization: `Bearer ${token}`,
-    }),
-  } as RequestInit, fetchOptions)
-
-  const contentType = (options.headers as Headers).get('Content-Type')
-  if (!contentType)
-    (options.headers as Headers).set('Content-Type', ContentType.json)
-
-  getAbortController?.(abortController)
-
-  const urlPrefix = isPublicAPI ? PUBLIC_API_PREFIX : API_PREFIX
-  const urlWithPrefix = (url.startsWith('http://') || url.startsWith('https://'))
-    ? url
-    : `${urlPrefix}${url.startsWith('/') ? url : `/${url}`}`
-
-  const { body } = options
-  if (body)
-    options.body = JSON.stringify(body)
-
-  const accessToken = await getAccessToken(isPublicAPI)
-    ; (options.headers as Headers).set('Authorization', `Bearer ${accessToken}`)
-
-  globalThis.fetch(urlWithPrefix, options as RequestInit)
-    .then((res) => {
-      if (!/^[23]\d{2}$/.test(String(res.status))) {
-        if (res.status === 401) {
-          refreshAccessTokenOrRelogin(TIME_OUT).then(() => {
-            ssePost(url, fetchOptions, otherOptions)
-          }).catch(() => {
-            res.json().then((data: any) => {
-              if (isPublicAPI) {
-                if (data.code === 'web_app_access_denied')
-                  requiredWebSSOLogin(data.message)
-
-                if (data.code === 'web_sso_auth_required')
-                  requiredWebSSOLogin()
-
-                if (data.code === 'unauthorized') {
-                  removeAccessToken()
-                  globalThis.location.reload()
-                }
-              }
-            })
-          })
-        }
-        else {
-          res.json().then((data) => {
-            Toast.notify({ type: 'error', message: data.message || 'Server Error' })
-          })
-          onError?.('Server Error')
-        }
-        return
-      }
-      return handleStream(res, (str: string, isFirstMessage: boolean, moreInfo: IOnDataMoreInfo) => {
-        if (moreInfo.errorMessage) {
-          onError?.(moreInfo.errorMessage, moreInfo.errorCode)
-          // TypeError: Cannot assign to read only property ... will happen in page leave, so it should be ignored.
-          if (moreInfo.errorMessage !== 'AbortError: The user aborted a request.' && !moreInfo.errorMessage.includes('TypeError: Cannot assign to read only property'))
-            Toast.notify({ type: 'error', message: moreInfo.errorMessage })
-          return
-        }
-        onData?.(str, isFirstMessage, moreInfo)
-      },
-        onCompleted,
-        onThought,
-        onMessageEnd,
-        onMessageReplace,
-        onFile,
-        onWorkflowStarted,
-        onWorkflowFinished,
-        onNodeStarted,
-        onNodeFinished,
-        onIterationStart,
-        onIterationNext,
-        onIterationFinish,
-        onLoopStart,
-        onLoopNext,
-        onLoopFinish,
-        onNodeRetry,
-        onParallelBranchStarted,
-        onParallelBranchFinished,
-        onTextChunk,
-        onTTSChunk,
-        onTTSEnd,
-        onTextReplace,
-        onAgentLog,
-      )
-    }).catch((e) => {
-      if (e.toString() !== 'AbortError: The user aborted a request.' && !e.toString().errorMessage.includes('TypeError: Cannot assign to read only property'))
-        Toast.notify({ type: 'error', message: e })
-      onError?.(e)
-    })
-}
-
-// base request
-export const request = async<T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
+/**
+ * Internal browser HTTP transport used by the generated Console and WebApp adapters.
+ * Business modules must call `consoleClient`/`consoleQuery` or `webAppClient`/`webAppQuery`
+ * instead of importing this file directly.
+ */
+export const request = async <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
   try {
     const otherOptionsForBaseFetch = otherOptions || {}
+    const { isPublicAPI = false } = otherOptionsForBaseFetch
+    const requestGuard = captureRequestGuard(
+      url,
+      isPublicAPI,
+      otherOptions?.request?.method || (options as RequestInit).method,
+    )
+    const isAuthSessionCurrent = isPublicAPI ? captureWebAppAuthSession() : () => true
     const [err, resp] = await asyncRunSafe<T>(baseFetch(url, options, otherOptionsForBaseFetch))
-    if (err === null)
+    if (!isAuthSessionCurrent())
+      return Promise.reject(new DOMException('The Web App account changed.', 'AbortError'))
+    if (err === null) {
+      const address = resolveWebAppAddress()
+      if (
+        isPublicAPI &&
+        canRecoverWebAppAuthorization(requestGuard) &&
+        address &&
+        (address.kind === 'environment' || getWebAppLoginMode(address) === 'end_user') &&
+        !isWebAppAuthorizationEndpoint(url)
+      )
+        completeWebAppAuthorizationRecovery(address)
       return resp
-    const errResp: Response = err as any
-    if (errResp.status === 401) {
-      const [parseErr, errRespData] = await asyncRunSafe<ResponseError>(errResp.json())
-      const loginUrl = `${globalThis.location.origin}${basePath}/signin`
-      if (parseErr) {
-        globalThis.location.href = loginUrl
+    }
+    if (err instanceof ORPCError && requestGuard?.handleError(err.status, err.data, err))
+      return Promise.reject(err)
+    if (requestGuard?.isActive() === false) return Promise.reject(err)
+    if (
+      err instanceof ORPCError &&
+      err.status === 401 &&
+      err.code !== 'unauthorized_and_force_logout' &&
+      otherOptionsForBaseFetch.handleUnauthorizedLocally
+    )
+      return Promise.reject(err)
+    if (err instanceof ORPCError && (err.status === 401 || (err.status === 403 && isPublicAPI))) {
+      if (!isClient) return Promise.reject(err)
+      if (otherOptionsForBaseFetch.isWebAppAccountAPI) return Promise.reject(err)
+
+      const errRespData = { code: err.code, message: err.message, reason: err.data?.reason }
+      if (!err.data) {
+        if (err.status === 401 && !isPublicAPI) {
+          discardRegistrationStateForConsoleAuthBoundary(otherOptionsForBaseFetch)
+          window.location.href = buildSigninUrlWithRedirect()
+        }
+        return Promise.reject(err)
+      }
+      if (/\/login/.test(url)) return Promise.reject(err)
+      if (isPublicAPI && err.code === 'end_user_login_required') return Promise.reject(err)
+      // A WebApp sign-in redirect is the feedback for these errors.
+      if (handleWebAppAuthorizationError(errRespData, url)) {
+        markErrorHandled(err)
         return Promise.reject(err)
       }
       // special code
-      const { code, message } = errRespData
-      // webapp sso
-      if (code === 'web_app_access_denied') {
-        requiredWebSSOLogin(message)
-        return Promise.reject(err)
-      }
+      const { code } = errRespData
       if (code === 'web_sso_auth_required') {
+        markErrorHandled(err)
         requiredWebSSOLogin()
         return Promise.reject(err)
       }
+      if (err.status === 403) return Promise.reject(err)
       if (code === 'unauthorized_and_force_logout') {
-        localStorage.removeItem('console_token')
-        localStorage.removeItem('refresh_token')
-        globalThis.location.reload()
+        // Cookies will be cleared by the backend
+        discardRegistrationStateForConsoleAuthBoundary(otherOptionsForBaseFetch)
+        window.location.reload()
         return Promise.reject(err)
       }
-      const {
-        isPublicAPI = false,
-        silent,
-      } = otherOptionsForBaseFetch
       if (isPublicAPI && code === 'unauthorized') {
-        removeAccessToken()
-        globalThis.location.reload()
+        if (getWebAppLoginMode(resolveWebAppAddress()) !== 'end_user') {
+          markErrorHandled(err)
+          requiredWebSSOLogin()
+        }
         return Promise.reject(err)
       }
-      if (code === 'init_validate_failed' && IS_CE_EDITION && !silent) {
-        Toast.notify({ type: 'error', message, duration: 4000 })
+      // The init page shows a wrong password at its field.
+      if (code === 'init_validate_failed') return Promise.reject(err)
+      const bootstrapRedirectPath = code ? getBootstrapRedirectPath(code) : undefined
+      if (bootstrapRedirectPath) {
+        jumpTo(`${window.location.origin}${basePath}${bootstrapRedirectPath}`)
         return Promise.reject(err)
       }
-      if (code === 'not_init_validated' && IS_CE_EDITION) {
-        globalThis.location.href = `${globalThis.location.origin}${basePath}/init`
-        return Promise.reject(err)
-      }
-      if (code === 'not_setup' && IS_CE_EDITION) {
-        globalThis.location.href = `${globalThis.location.origin}${basePath}/install`
-        return Promise.reject(err)
-      }
+
+      // Web account proofs have no Console refresh-token flow. The Webapp owner
+      // checks end_user login status and prepares a new App Passport when needed.
+      if (isPublicAPI) return Promise.reject(err)
 
       // refresh token
-      const [refreshErr] = await asyncRunSafe(refreshAccessTokenOrRelogin(TIME_OUT))
-      if (refreshErr === null)
-        return baseFetch<T>(url, options, otherOptionsForBaseFetch)
-      if (location.pathname !== `${basePath}/signin` || !IS_CE_EDITION) {
-        globalThis.location.href = loginUrl
-        return Promise.reject(err)
-      }
-      if (!silent) {
-        Toast.notify({ type: 'error', message })
-        return Promise.reject(err)
-      }
-      globalThis.location.href = loginUrl
+      const [refreshErr] = await asyncRunSafe(refreshAccessTokenOrReLogin(TIME_OUT))
+      if (refreshErr === null) return baseFetch<T>(url, options, otherOptionsForBaseFetch)
+      // Preserve the transient failure so callers can retry instead of treating the session as ended.
+      if (isTransientHttpError(refreshErr)) return Promise.reject(refreshErr)
+      // /device is the device-flow chooser; logged-out is a valid state
+      // there. Redirecting to /signin loses the user_code context and
+      // the post-login flow lands on /apps instead of returning here.
+      if (window.location.pathname === `${basePath}/device`) return Promise.reject(err)
+      discardRegistrationStateForConsoleAuthBoundary(otherOptionsForBaseFetch)
+      // On the sign-in page itself the sign-in forms own the failure, so there is nowhere to go.
+      if (window.location.pathname !== `${basePath}/signin`) jumpTo(buildSigninUrlWithRedirect())
+      return Promise.reject(err)
+    } else {
       return Promise.reject(err)
     }
-    else {
-      return Promise.reject(err)
-    }
-  }
-  catch (error) {
+  } catch (error) {
     console.error(error)
-    return Promise.reject(error)
+    return Promise.reject(error instanceof Error ? error : new Error(String(error)))
   }
-}
-
-// request methods
-export const get = <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
-  return request<T>(url, Object.assign({}, options, { method: 'GET' }), otherOptions)
-}
-
-// For public API
-export const getPublic = <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
-  return get<T>(url, options, { ...otherOptions, isPublicAPI: true })
-}
-
-// For Marketplace API
-export const getMarketplace = <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
-  return get<T>(url, options, { ...otherOptions, isMarketplaceAPI: true })
-}
-
-export const post = <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
-  return request<T>(url, Object.assign({}, options, { method: 'POST' }), otherOptions)
-}
-
-// For Marketplace API
-export const postMarketplace = <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
-  return post<T>(url, options, { ...otherOptions, isMarketplaceAPI: true })
-}
-
-export const postPublic = <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
-  return post<T>(url, options, { ...otherOptions, isPublicAPI: true })
-}
-
-export const put = <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
-  return request<T>(url, Object.assign({}, options, { method: 'PUT' }), otherOptions)
-}
-
-export const putPublic = <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
-  return put<T>(url, options, { ...otherOptions, isPublicAPI: true })
-}
-
-export const del = <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
-  return request<T>(url, Object.assign({}, options, { method: 'DELETE' }), otherOptions)
-}
-
-export const delPublic = <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
-  return del<T>(url, options, { ...otherOptions, isPublicAPI: true })
-}
-
-export const patch = <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
-  return request<T>(url, Object.assign({}, options, { method: 'PATCH' }), otherOptions)
-}
-
-export const patchPublic = <T>(url: string, options = {}, otherOptions?: IOtherOptions) => {
-  return patch<T>(url, options, { ...otherOptions, isPublicAPI: true })
 }

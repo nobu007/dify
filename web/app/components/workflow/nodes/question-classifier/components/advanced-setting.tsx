@@ -1,12 +1,12 @@
 'use client'
-import type { FC } from 'react'
-import React from 'react'
-import { useTranslation } from 'react-i18next'
-import MemoryConfig from '../../_base/components/memory-config'
-import Editor from '@/app/components/workflow/nodes/_base/components/prompt/editor'
 import type { Memory, Node, NodeOutPutVar } from '@/app/components/workflow/types'
-import Tooltip from '@/app/components/base/tooltip'
-const i18nPrefix = 'workflow.nodes.questionClassifiers'
+import { Infotip, InfotipContent, InfotipTrigger } from '@langgenius/dify-ui/infotip'
+import { memo, useId } from 'react'
+import { useTranslation } from 'react-i18next'
+import Editor from '@/app/components/workflow/nodes/_base/components/prompt/editor'
+import MemoryConfig from '../../_base/components/memory-config'
+
+const i18nPrefix = 'nodes.questionClassifiers'
 
 type Props = {
   instruction: string
@@ -26,7 +26,7 @@ type Props = {
   availableNodes: Node[]
 }
 
-const AdvancedSetting: FC<Props> = ({
+const AdvancedSetting = ({
   instruction,
   onInstructionChange,
   hideMemorySetting,
@@ -38,23 +38,25 @@ const AdvancedSetting: FC<Props> = ({
   hasSetBlockStatus,
   nodesOutputVars,
   availableNodes,
-}) => {
-  const { t } = useTranslation()
+}: Props) => {
+  const instructionLabelId = useId()
+
+  const { t } = useTranslation(['workflowModels'])
 
   return (
     <>
       <Editor
         title={
-          <div className='flex items-center space-x-1'>
-            <span className='uppercase'>{t(`${i18nPrefix}.instruction`)}</span>
-            <Tooltip
-              popupContent={
-                <div className='w-[120px]'>
-                  {t(`${i18nPrefix}.instructionTip`)}
-                </div>
-              }
-              triggerClassName='w-3.5 h-3.5 ml-0.5'
-            />
+          <div className="flex items-center space-x-1">
+            <span id={instructionLabelId} className="uppercase">
+              {t(($) => $[`${i18nPrefix}.instruction`], { ns: 'workflowModels' })}
+            </span>
+            <Infotip>
+              <InfotipTrigger aria-labelledby={instructionLabelId} className="ms-0.5" />
+              <InfotipContent aria-labelledby={instructionLabelId} className="w-30">
+                {t(($) => $[`${i18nPrefix}.instructionTip`], { ns: 'workflowModels' })}
+              </InfotipContent>
+            </Infotip>
           </div>
         }
         value={instruction}
@@ -69,8 +71,8 @@ const AdvancedSetting: FC<Props> = ({
       />
       {!hideMemorySetting && (
         <MemoryConfig
-          className='mt-4'
-          readonly={false}
+          className="mt-4"
+          readonly={!!readonly}
           config={{ data: memory }}
           onChange={onMemoryChange}
           canSetRoleName={false}
@@ -79,4 +81,4 @@ const AdvancedSetting: FC<Props> = ({
     </>
   )
 }
-export default React.memo(AdvancedSetting)
+export default memo(AdvancedSetting)

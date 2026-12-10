@@ -1,21 +1,39 @@
-import React, { type FC } from 'react'
+import { cn } from '@langgenius/dify-ui/cn'
+import LargeDataAlert from '@/app/components/workflow/variable-inspect/large-data-alert'
 import CodeEditor from './code-editor'
 
 type SchemaEditorProps = {
   schema: string
   onUpdate: (schema: string) => void
+  hideTopMenu?: boolean
+  className?: string
+  readonly?: boolean
+  onFocus?: () => void
+  onBlur?: () => void
+  isTruncated?: boolean
 }
 
-const SchemaEditor: FC<SchemaEditorProps> = ({
+const SchemaEditor = ({
   schema,
   onUpdate,
-}) => {
+  hideTopMenu,
+  className,
+  readonly = false,
+  onFocus,
+  onBlur,
+  isTruncated,
+}: SchemaEditorProps) => {
   return (
     <CodeEditor
-      className='grow rounded-xl'
-      editorWrapperClassName='grow'
+      readOnly={readonly}
+      className={cn('grow rounded-xl', className)}
+      editorWrapperClassName="grow"
       value={schema}
       onUpdate={onUpdate}
+      hideTopMenu={hideTopMenu}
+      onFocus={onFocus}
+      onBlur={onBlur}
+      topContent={isTruncated && <LargeDataAlert className="mx-1 -mt-1 mb-3" />}
     />
   )
 }

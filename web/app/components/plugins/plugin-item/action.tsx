@@ -1,39 +1,40 @@
 'use client'
-import type { FC } from 'react'
-import React, { useCallback } from 'react'
-import { type MetaData, PluginSource } from '../types'
-import { RiDeleteBinLine, RiInformation2Line, RiLoopLeftLine } from '@remixicon/react'
-import { useBoolean } from 'ahooks'
+import type { MetaData } from '../types'
+import type { PluginCategoryEnum, UpdatePluginPayload } from '@/app/components/plugins/types'
+import {
+  createDialogHandle,
+  Dialog,
+  DialogContent,
+  DialogTrigger,
+} from '@langgenius/dify-ui/dialog'
+import { IconButton } from '@langgenius/dify-ui/icon-button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@langgenius/dify-ui/tooltip'
+import { useQueryClient } from '@tanstack/react-query'
+import { memo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import PluginInfo from '../plugin-page/plugin-info'
-import ActionButton from '../../base/action-button'
-import Tooltip from '../../base/tooltip'
-import Confirm from '../../base/confirm'
-import { uninstallPlugin } from '@/service/plugins'
-import { useGitHubReleases } from '../install-plugin/hooks'
-import Toast from '@/app/components/base/toast'
-import { useModalContext } from '@/context/modal-context'
-import { useInvalidateInstalledPluginList } from '@/service/use-plugins'
-import type { PluginType } from '@/app/components/plugins/types'
+import { GitHubInstallDialog } from '@/app/components/plugins/install-plugin/install-from-github/dialog'
+import { invalidateInstalledPluginList } from '@/service/plugin-refresh'
+import PluginInfoContent from '../plugin-page/plugin-info'
+import {
+  beginGitHubPluginIntent,
+  checkGitHubPluginUpdate,
+} from '../update-plugin/check-github-update'
 
-const i18nPrefix = 'plugin.action'
+const i18nPrefix = 'action'
 
 type Props = {
   author: string
-  installationId: string
   pluginUniqueIdentifier: string
   pluginName: string
-  category: PluginType
-  usedInApps: number
+  category: PluginCategoryEnum
   isShowFetchNewVersion: boolean
   isShowInfo: boolean
   isShowDelete: boolean
-  onDelete: () => void
+  onDelete?: () => void
   meta?: MetaData
 }
-const Action: FC<Props> = ({
+const Action = ({
   author,
-  installationId,
   pluginUniqueIdentifier,
   pluginName,
   category,
@@ -42,124 +43,97 @@ const Action: FC<Props> = ({
   isShowDelete,
   onDelete,
   meta,
-}) => {
-  const { t } = useTranslation()
-  const [isShowPluginInfo, {
-    setTrue: showPluginInfo,
-    setFalse: hidePluginInfo,
-  }] = useBoolean(false)
-  const [deleting, {
-    setTrue: showDeleting,
-    setFalse: hideDeleting,
-  }] = useBoolean(false)
-  const { checkForUpdates, fetchReleases } = useGitHubReleases()
-  const { setShowUpdatePluginModal } = useModalContext()
-  const invalidateInstalledPluginList = useInvalidateInstalledPluginList()
-
+}: Props) => {
+  const { t } = useTranslation(['common', 'plugin'])
+  const [githubDialog] = useState(() => createDialogHandle<UpdatePluginPayload>())
+  const queryClient = useQueryClient()
   const handleFetchNewVersion = async () => {
-    const owner = meta!.repo.split('/')[0] || author
-    const repo = meta!.repo.split('/')[1] || pluginName
-    const fetchedReleases = await fetchReleases(owner, repo)
-    if (fetchedReleases.length === 0) return
-    const { needUpdate, toastProps } = checkForUpdates(fetchedReleases, meta!.version)
-    Toast.notify(toastProps)
-    if (needUpdate) {
-      setShowUpdatePluginModal({
-        onSaveCallback: () => {
-          invalidateInstalledPluginList()
-        },
-        payload: {
-          type: PluginSource.github,
-          category,
-          github: {
-            originalPackageInfo: {
-              id: pluginUniqueIdentifier,
-              repo: meta!.repo,
-              version: meta!.version,
-              package: meta!.package,
-              releases: fetchedReleases,
-            },
-          },
-        },
-      })
-    }
+    const update = await checkGitHubPluginUpdate(
+      {
+        meta,
+        plugin_unique_identifier: pluginUniqueIdentifier,
+        declaration: { author, category, name: pluginName },
+      },
+      beginGitHubPluginIntent(queryClient),
+    )
+    if (update) githubDialog.openWithPayload(update)
   }
 
-  const [isShowDeleteConfirm, {
-    setTrue: showDeleteConfirm,
-    setFalse: hideDeleteConfirm,
-  }] = useBoolean(false)
-
-  const handleDelete = useCallback(async () => {
-    showDeleting()
-    const res = await uninstallPlugin(installationId)
-    hideDeleting()
-    if (res.success) {
-      hideDeleteConfirm()
-      onDelete()
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [installationId, onDelete])
   return (
-    <div className='flex space-x-1'>
-      {/* Only plugin installed from GitHub need to check if it's the new version  */}
-      {isShowFetchNewVersion
-        && (
-          <Tooltip popupContent={t(`${i18nPrefix}.checkForUpdates`)}>
-            <ActionButton onClick={handleFetchNewVersion}>
-              <RiLoopLeftLine className='h-4 w-4 text-text-tertiary' />
-            </ActionButton>
-          </Tooltip>
-        )
-      }
-      {
-        isShowInfo
-        && (
-          <Tooltip popupContent={t(`${i18nPrefix}.pluginInfo`)}>
-            <ActionButton onClick={showPluginInfo}>
-              <RiInformation2Line className='h-4 w-4 text-text-tertiary' />
-            </ActionButton>
-          </Tooltip>
-        )
-      }
-      {
-        isShowDelete
-        && (
-          <Tooltip popupContent={t(`${i18nPrefix}.delete`)}>
-            <ActionButton
-              className='text-text-tertiary hover:bg-state-destructive-hover hover:text-text-destructive'
-              onClick={showDeleteConfirm}
-            >
-              <RiDeleteBinLine className='h-4 w-4' />
-            </ActionButton>
-          </Tooltip>
-        )
-      }
-
-      {isShowPluginInfo && (
-        <PluginInfo
-          repository={meta!.repo}
-          release={meta!.version}
-          packageName={meta!.package}
-          onHide={hidePluginInfo}
+    <div className="flex space-x-1">
+      {isShowFetchNewVersion && (
+        <GitHubInstallDialog
+          handle={githubDialog}
+          onUpdated={() => invalidateInstalledPluginList(queryClient, category)}
         />
       )}
-      <Confirm
-        isShow={isShowDeleteConfirm}
-        title={t(`${i18nPrefix}.delete`)}
-        content={
-          <div>
-            {t(`${i18nPrefix}.deleteContentLeft`)}<span className='system-md-semibold'>{pluginName}</span>{t(`${i18nPrefix}.deleteContentRight`)}<br />
-            {/* // todo: add usedInApps */}
-            {/* {usedInApps > 0 && t(`${i18nPrefix}.usedInApps`, { num: usedInApps })} */}
-          </div>
-        }
-        onCancel={hideDeleteConfirm}
-        onConfirm={handleDelete}
-        isLoading={deleting}
-        isDisabled={deleting}
-      />
+      {/* Only plugin installed from GitHub need to check if it's the new version  */}
+      {isShowFetchNewVersion && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <IconButton
+                aria-label={t(($) => $[`${i18nPrefix}.checkForUpdates`], { ns: 'plugin' })}
+                onClick={handleFetchNewVersion}
+              >
+                <span aria-hidden className="i-ri-loop-left-line size-4 text-text-tertiary" />
+              </IconButton>
+            }
+          />
+          <TooltipContent>
+            {t(($) => $[`${i18nPrefix}.checkForUpdates`], { ns: 'plugin' })}
+          </TooltipContent>
+        </Tooltip>
+      )}
+      {isShowInfo && (
+        <Dialog>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <DialogTrigger
+                  render={
+                    <IconButton
+                      aria-label={t(($) => $[`${i18nPrefix}.pluginInfo`], { ns: 'plugin' })}
+                    >
+                      <span
+                        aria-hidden
+                        className="i-ri-information-2-line size-4 text-text-tertiary"
+                      />
+                    </IconButton>
+                  }
+                />
+              }
+            />
+            <TooltipContent>
+              {t(($) => $[`${i18nPrefix}.pluginInfo`], { ns: 'plugin' })}
+            </TooltipContent>
+          </Tooltip>
+          <DialogContent className="w-120">
+            <PluginInfoContent
+              repository={meta?.repo}
+              release={meta?.version}
+              packageName={meta?.package}
+            />
+          </DialogContent>
+        </Dialog>
+      )}
+      {isShowDelete && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <IconButton
+                aria-label={t(($) => $[`${i18nPrefix}.delete`], { ns: 'plugin' })}
+                tone="destructive"
+                onClick={onDelete}
+              >
+                <span aria-hidden className="i-ri-delete-bin-line size-4" />
+              </IconButton>
+            }
+          />
+          <TooltipContent>{t(($) => $[`${i18nPrefix}.delete`], { ns: 'plugin' })}</TooltipContent>
+        </Tooltip>
+      )}
     </div>
   )
 }
-export default React.memo(Action)
+export default memo(Action)

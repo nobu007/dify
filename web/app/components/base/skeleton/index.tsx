@@ -1,42 +1,45 @@
-import type { ComponentProps, FC } from 'react'
-import classNames from '@/utils/classnames'
+import type { ComponentProps } from 'react'
+import { cn } from '@langgenius/dify-ui/cn'
 
 type SkeletonProps = ComponentProps<'div'>
 
-export const SkeletonContainer: FC<SkeletonProps> = (props) => {
+export const SkeletonContainer = (props: SkeletonProps) => {
   const { className, children, ...rest } = props
   return (
-    <div className={classNames('flex flex-col gap-1', className)} {...rest}>
+    <div className={cn('flex flex-col gap-1', className)} {...rest}>
       {children}
     </div>
   )
 }
 
-export const SkeletonRow: FC<SkeletonProps> = (props) => {
+export const SkeletonRow = (props: SkeletonProps) => {
   const { className, children, ...rest } = props
   return (
-    <div className={classNames('flex items-center gap-2', className)} {...rest}>
+    <div className={cn('flex items-center gap-2', className)} {...rest}>
       {children}
     </div>
   )
 }
 
-export const SkeletonRectangle: FC<SkeletonProps> = (props) => {
+export const SkeletonRectangle = (props: SkeletonProps) => {
   const { className, children, ...rest } = props
   return (
-    <div className={classNames('h-2 rounded-sm opacity-20 bg-text-quaternary my-1', className)} {...rest}>
+    <div className={cn('my-1 h-2 rounded-xs bg-text-quaternary opacity-20', className)} {...rest}>
       {children}
     </div>
   )
 }
 
-export const SkeletonPoint: FC<SkeletonProps> = (props) => {
+export const SkeletonPoint = (props: SkeletonProps) => {
   const { className, ...rest } = props
   return (
-    <div className={classNames('text-text-quaternary text-xs font-medium', className)} {...rest}>·</div>
+    <div className={cn('text-xs font-medium text-text-quaternary', className)} {...rest}>
+      ·
+    </div>
   )
 }
-/** Usage
+/**
+ * Usage
  * <SkeletonContainer>
  *  <SkeletonRow>
  *    <SkeletonRectangle className="w-96" />

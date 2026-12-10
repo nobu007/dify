@@ -1,73 +1,81 @@
-import { memo } from 'react'
-import {
-  RiMicLine,
-  RiSendPlane2Fill,
-} from '@remixicon/react'
-import type {
-  EnableType,
-} from '../../types'
-import type { Theme } from '../../embedded-chatbot/theme/theme-context'
-import Button from '@/app/components/base/button'
-import ActionButton from '@/app/components/base/action-button'
-import { FileUploaderInChatInput } from '@/app/components/base/file-uploader'
+import type { Ref } from 'react'
+import type { Theme } from '../../embedded-chatbot/theme/theme'
+import type { EnableType } from '../../types'
 import type { FileUpload } from '@/app/components/base/features/types'
-import cn from '@/utils/classnames'
+import { Button } from '@langgenius/dify-ui/button'
+import { cn } from '@langgenius/dify-ui/cn'
+import { IconButton } from '@langgenius/dify-ui/icon-button'
+import { memo } from 'react'
+import { useTranslation } from 'react-i18next'
+import FileUploaderInChatInput from '@/app/components/base/file-uploader/file-uploader-in-chat-input'
 
 type OperationProps = {
+  readonly?: boolean
   fileConfig?: FileUpload
   speechToTextConfig?: EnableType
   onShowVoiceInput?: () => void
   onSend: () => void
+  sendButtonLabel?: string
+  sendButtonLoading?: boolean
+  disabled?: boolean
+  sendDisabled?: boolean
   theme?: Theme | null
+  ref?: Ref<HTMLDivElement>
 }
-const Operation = (
-  {
-    ref,
-    fileConfig,
-    speechToTextConfig,
-    onShowVoiceInput,
-    onSend,
-    theme,
-  }: OperationProps & {
-    ref: React.RefObject<HTMLDivElement>;
-  },
-) => {
+const Operation = ({
+  readonly,
+  ref,
+  fileConfig,
+  speechToTextConfig,
+  onShowVoiceInput,
+  onSend,
+  sendButtonLabel,
+  sendButtonLoading,
+  disabled,
+  sendDisabled,
+  theme,
+}: OperationProps) => {
+  const { t } = useTranslation(['common'])
+  const actionsDisabled = readonly || disabled
+
   return (
-    <div
-      className={cn(
-        'flex shrink-0 items-center justify-end',
-      )}
-    >
-      <div
-        className='flex items-center pl-1'
-        ref={ref}
-      >
-        <div className='flex items-center space-x-1'>
-          {fileConfig?.enabled && <FileUploaderInChatInput fileConfig={fileConfig} />}
-          {
-            speechToTextConfig?.enabled && (
-              <ActionButton
-                size='l'
-                onClick={onShowVoiceInput}
-              >
-                <RiMicLine className='h-5 w-5' />
-              </ActionButton>
-            )
-          }
+    <div className={cn('flex shrink-0 items-center justify-end')}>
+      <div className="flex items-center ps-1" ref={ref}>
+        <div className="flex items-center gap-1">
+          {fileConfig?.enabled && (
+            <FileUploaderInChatInput readonly={actionsDisabled} fileConfig={fileConfig} />
+          )}
+          {speechToTextConfig?.enabled && onShowVoiceInput && (
+            <IconButton
+              className="shrink-0"
+              size="lg"
+              aria-label={t(($) => $['voiceInput.start'], { ns: 'common' })}
+              disabled={actionsDisabled}
+              onClick={onShowVoiceInput}
+            >
+              <span className="i-ri-mic-line size-5" aria-hidden="true" />
+            </IconButton>
+          )}
         </div>
         <Button
-          className='ml-3 w-8 px-0'
-          variant='primary'
+          aria-label={sendButtonLabel ? undefined : t(($) => $['operation.send'], { ns: 'common' })}
+          className={cn(
+            'ms-3 focus-visible:-outline-offset-2',
+            sendButtonLabel ? 'px-3' : 'w-8 px-0',
+          )}
+          variant="primary"
+          disabled={actionsDisabled || sendDisabled}
+          loading={sendButtonLoading}
           onClick={onSend}
           style={
             theme
               ? {
-                backgroundColor: theme.primaryColor,
-              }
+                  backgroundColor: theme.primaryColor,
+                }
               : {}
           }
         >
-          <RiSendPlane2Fill className='h-4 w-4' />
+          {sendButtonLabel || <span className="i-ri-send-plane-2-fill size-4" aria-hidden="true" />}
         </Button>
       </div>
     </div>

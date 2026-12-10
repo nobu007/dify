@@ -1,29 +1,39 @@
+import type { WorkflowRunDetailResponse } from '@/models/log'
+import { useAtomValue } from 'jotai'
 import { memo, useCallback } from 'react'
-import type { WorkflowDataUpdater } from '../types'
+import { editorAppIdAtom, editorResourceAtom } from '../editor-resource/state'
+import { useWorkflowUpdate } from '../hooks/use-workflow-update'
 import Run from '../run'
-import { useStore } from '../store'
-import { useWorkflowUpdate } from '../hooks'
+import { useStore } from '../store/workflow'
+import { formatWorkflowRunIdentifier } from '../utils/common'
 
 const Record = () => {
-  const historyWorkflowData = useStore(s => s.historyWorkflowData)
+  const appId = useAtomValue(editorAppIdAtom)
+  const historyWorkflowData = useStore((s) => s.historyWorkflowData)
   const { handleUpdateWorkflowCanvas } = useWorkflowUpdate()
+  const editorResource = useAtomValue(editorResourceAtom)
 
-  const handleResultCallback = useCallback((res: any) => {
-    const graph: WorkflowDataUpdater = res.graph
-    handleUpdateWorkflowCanvas({
-      nodes: graph.nodes,
-      edges: graph.edges,
-      viewport: graph.viewport,
-    })
-  }, [handleUpdateWorkflowCanvas])
+  const handleResultCallback = useCallback(
+    (res: WorkflowRunDetailResponse) => {
+      const graph = res.graph
+      handleUpdateWorkflowCanvas({
+        nodes: graph.nodes,
+        edges: graph.edges,
+        viewport: graph.viewport || { x: 0, y: 0, zoom: 1 },
+      })
+    },
+    [handleUpdateWorkflowCanvas],
+  )
 
   return (
-    <div className='flex h-full w-[400px] flex-col rounded-l-2xl border-[0.5px] border-components-panel-border bg-components-panel-bg shadow-xl'>
-      <div className='system-xl-semibold flex items-center justify-between p-4 pb-0 text-text-primary'>
-        {`Test Run#${historyWorkflowData?.sequence_number}`}
+    <div className="flex h-full w-100 flex-col rounded-s-2xl border-[0.5px] border-components-panel-border bg-components-panel-bg shadow-xl">
+      <div className="flex items-center justify-between p-4 pb-0 system-xl-semibold text-text-primary">
+        {`Test Run${formatWorkflowRunIdentifier(historyWorkflowData?.finished_at, historyWorkflowData?.status)}`}
       </div>
       <Run
-        runID={historyWorkflowData?.id || ''}
+        appId={appId}
+        runOwner={editorResource}
+        runId={historyWorkflowData?.id}
         getResultCallback={handleResultCallback}
       />
     </div>

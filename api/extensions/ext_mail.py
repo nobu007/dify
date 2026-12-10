@@ -1,16 +1,30 @@
 import logging
-from typing import Optional
+from typing import TYPE_CHECKING, Protocol
 
 from flask import Flask
 
 from configs import dify_config
 from dify_app import DifyApp
 
+if TYPE_CHECKING:
+    from resend import Emails
+
+logger = logging.getLogger(__name__)
+
+
+class MailClient(Protocol):
+    """Transport accepting validated mail messages and propagating delivery failures."""
+
+    def send(self, message: dict[str, str], /) -> None:
+        """Deliver a complete message, or raise before reporting success."""
+        ...
+
 
 class Mail:
-    def __init__(self):
-        self._client = None
-        self._default_send_from = None
+    def __init__(self, client: MailClient | None = None, default_send_from: str | None = None) -> None:
+        """Use the supplied transport and sender, or remain uninitialized until init_app."""
+        self._client: MailClient | type[Emails] | None = client
+        self._default_send_from = default_send_from
 
     def is_inited(self) -> bool:
         return self._client is not None
@@ -18,7 +32,7 @@ class Mail:
     def init_app(self, app: Flask):
         mail_type = dify_config.MAIL_TYPE
         if not mail_type:
-            logging.warning("MAIL_TYPE is not set")
+            logger.warning("MAIL_TYPE is not set")
             return
 
         if dify_config.MAIL_DEFAULT_SEND_FROM:
@@ -54,10 +68,19 @@ class Mail:
                     use_tls=dify_config.SMTP_USE_TLS,
                     opportunistic_tls=dify_config.SMTP_OPPORTUNISTIC_TLS,
                 )
-            case _:
-                raise ValueError("Unsupported mail type {}".format(mail_type))
+            case "sendgrid":
+                from libs.sendgrid import SendGridClient
 
-    def send(self, to: str, subject: str, html: str, from_: Optional[str] = None):
+                if not dify_config.SENDGRID_API_KEY:
+                    raise ValueError("SENDGRID_API_KEY is required for SendGrid mail type")
+
+                self._client = SendGridClient(
+                    sendgrid_api_key=dify_config.SENDGRID_API_KEY, _from=dify_config.MAIL_DEFAULT_SEND_FROM or ""
+                )
+            case _:
+                raise ValueError(f"Unsupported mail type {mail_type}")
+
+    def send(self, to: str, subject: str, html: str, from_: str = ""):
         if not self._client:
             raise ValueError("Mail client is not initialized")
 

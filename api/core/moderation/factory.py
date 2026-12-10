@@ -1,17 +1,36 @@
+from typing import Any
+
+from flask import current_app, has_app_context
+
 from core.extension.extensible import ExtensionModule
-from core.moderation.base import Moderation, ModerationInputsResult, ModerationOutputsResult
+from core.moderation.base import (
+    AppModeration,
+    Moderation,
+    ModerationInputsResult,
+    ModerationOutputsResult,
+)
 from extensions.ext_code_based_extension import code_based_extension
+
+
+def get_app_moderation() -> AppModeration | None:
+    """Return the injected policy or None for standalone kernel execution; malformed registrations fail closed."""
+    if not has_app_context():
+        return None
+    moderation = current_app.extensions.get("app_moderation")
+    if moderation is not None and not isinstance(moderation, AppModeration):
+        raise TypeError("Invalid app moderation policy registration.")
+    return moderation
 
 
 class ModerationFactory:
     __extension_instance: Moderation
 
-    def __init__(self, name: str, app_id: str, tenant_id: str, config: dict) -> None:
+    def __init__(self, name: str, app_id: str, tenant_id: str, config: dict[str, Any]):
         extension_class = code_based_extension.extension_class(ExtensionModule.MODERATION, name)
         self.__extension_instance = extension_class(app_id, tenant_id, config)
 
     @classmethod
-    def validate_config(cls, name: str, tenant_id: str, config: dict) -> None:
+    def validate_config(cls, name: str, tenant_id: str, config: dict[str, Any]):
         """
         Validate the incoming form config data.
 
@@ -20,12 +39,11 @@ class ModerationFactory:
         :param config: the form config data
         :return:
         """
-        code_based_extension.validate_form_schema(ExtensionModule.MODERATION, name, config)
         extension_class = code_based_extension.extension_class(ExtensionModule.MODERATION, name)
         # FIXME: mypy error, try to fix it instead of using type: ignore
         extension_class.validate_config(tenant_id, config)  # type: ignore
 
-    def moderation_for_inputs(self, inputs: dict, query: str = "") -> ModerationInputsResult:
+    def moderation_for_inputs(self, inputs: dict[str, Any], query: str = "") -> ModerationInputsResult:
         """
         Moderation for inputs.
         After the user inputs, this method will be called to perform sensitive content review

@@ -1,35 +1,21 @@
-import React from 'react'
 import type { ReactNode } from 'react'
-import Header from './header'
-import SwrInitor from '@/app/components/swr-initor'
-import { AppContextProvider } from '@/context/app-context'
-import GA, { GaType } from '@/app/components/base/ga'
+import { ConsoleContextProviders, ConsoleRuntimeProviders } from '@/app/(console)/providers'
 import HeaderWrapper from '@/app/components/header/header-wrapper'
-import { EventEmitterContextProvider } from '@/context/event-emitter'
-import { ProviderContextProvider } from '@/context/provider-context'
-import { ModalContextProvider } from '@/context/modal-context'
+import Header from './header'
 
-const Layout = ({ children }: { children: ReactNode }) => {
+export default async function Layout({ children }: { children: ReactNode }) {
   return (
-    <>
-      <GA gaType={GaType.admin} />
-      <SwrInitor>
-        <AppContextProvider>
-          <EventEmitterContextProvider>
-            <ProviderContextProvider>
-              <ModalContextProvider>
-                <HeaderWrapper>
-                  <Header />
-                </HeaderWrapper>
-                <div className='relative flex h-0 shrink-0 grow flex-col overflow-y-auto bg-components-panel-bg'>
-                  {children}
-                </div>
-              </ModalContextProvider>
-            </ProviderContextProvider>
-          </EventEmitterContextProvider>
-        </AppContextProvider>
-      </SwrInitor>
-    </>
+    <ConsoleRuntimeProviders>
+      <div className="flex h-dvh flex-col overflow-hidden bg-background-body">
+        <ConsoleContextProviders>
+          <HeaderWrapper>
+            <Header />
+          </HeaderWrapper>
+          <div className="relative flex h-0 min-h-0 shrink-0 grow flex-col overflow-y-auto bg-components-panel-bg">
+            {children}
+          </div>
+        </ConsoleContextProviders>
+      </div>
+    </ConsoleRuntimeProviders>
   )
 }
-export default Layout
