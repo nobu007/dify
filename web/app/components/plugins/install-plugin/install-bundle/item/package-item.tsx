@@ -1,41 +1,30 @@
 'use client'
-import type { FC } from 'react'
-import React from 'react'
-import type { Plugin } from '../../../types'
-import type { PackageDependency } from '../../../types'
+import type { ComponentProps } from 'react'
+import type { PackageDependency, VersionProps } from '../../../types'
+import { memo } from 'react'
+import LoadingError from '../../base/loading-error'
 import { pluginManifestToCardPluginProps } from '../../utils'
 import LoadedItem from './loaded-item'
-import LoadingError from '../../base/loading-error'
-import type { VersionProps } from '@/app/components/plugins/types'
 
 type Props = {
-  checked: boolean
-  onCheckedChange: (plugin: Plugin) => void
+  value: ComponentProps<typeof LoadedItem>['value']
   payload: PackageDependency
   isFromMarketPlace?: boolean
   versionInfo: VersionProps
 }
 
-const PackageItem: FC<Props> = ({
-  payload,
-  checked,
-  onCheckedChange,
-  isFromMarketPlace,
-  versionInfo,
-}) => {
-  if (!payload.value?.manifest)
-    return <LoadingError />
+const PackageItem = ({ payload, value, isFromMarketPlace, versionInfo }: Props) => {
+  if (!payload.value?.manifest) return <LoadingError />
 
   const plugin = pluginManifestToCardPluginProps(payload.value.manifest)
   return (
     <LoadedItem
-      payload={plugin}
-      checked={checked}
-      onCheckedChange={onCheckedChange}
+      payload={{ ...plugin, from: payload.type }}
+      value={value}
       isFromMarketPlace={isFromMarketPlace}
       versionInfo={versionInfo}
     />
   )
 }
 
-export default React.memo(PackageItem)
+export default memo(PackageItem)

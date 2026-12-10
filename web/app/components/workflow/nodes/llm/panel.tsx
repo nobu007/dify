@@ -1,46 +1,66 @@
-import type { FC } from 'react'
-import React, { useCallback } from 'react'
-import { useTranslation } from 'react-i18next'
-import MemoryConfig from '../_base/components/memory-config'
-import VarReferencePicker from '../_base/components/variable/var-reference-picker'
-import ConfigVision from '../_base/components/config-vision'
-import useConfig from './use-config'
-import { findVariableWhenOnLLMVision } from '../utils'
 import type { LLMNodeType } from './types'
-import ConfigPrompt from './components/config-prompt'
-import VarList from '@/app/components/workflow/nodes/_base/components/variable/var-list'
-import AddButton2 from '@/app/components/base/button/add-button'
-import Field from '@/app/components/workflow/nodes/_base/components/field'
-import Split from '@/app/components/workflow/nodes/_base/components/split'
+import type { NodePanelProps } from '@/app/components/workflow/types'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectItemIndicator,
+  SelectItemText,
+  SelectTrigger,
+} from '@langgenius/dify-ui/select'
+import { useQuery } from '@tanstack/react-query'
+import { useAtomValue } from 'jotai'
+import { memo, useCallback, useLayoutEffect, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
 import ModelParameterModal from '@/app/components/header/account-setting/model-provider-page/model-parameter-modal'
-import OutputVars, { VarItem } from '@/app/components/workflow/nodes/_base/components/output-vars'
-import { InputVarType, type NodePanelProps } from '@/app/components/workflow/types'
-import BeforeRunForm from '@/app/components/workflow/nodes/_base/components/before-run-form'
-import type { Props as FormProps } from '@/app/components/workflow/nodes/_base/components/before-run-form/form'
-import ResultPanel from '@/app/components/workflow/run/result-panel'
-import Tooltip from '@/app/components/base/tooltip'
-import Editor from '@/app/components/workflow/nodes/_base/components/prompt/editor'
-import StructureOutput from './components/structure-output'
-import Switch from '@/app/components/base/switch'
-import { RiAlertFill, RiQuestionLine } from '@remixicon/react'
+import { editorResourceKindAtom } from '@/app/components/workflow/editor-resource/state'
+import Field from '@/app/components/workflow/nodes/_base/components/field'
+import FormInputTypeSwitch from '@/app/components/workflow/nodes/_base/components/form-input-type-switch'
+import Split from '@/app/components/workflow/nodes/_base/components/split'
+import VarList from '@/app/components/workflow/nodes/_base/components/variable/var-list'
+import { VarKindType } from '@/app/components/workflow/nodes/_base/types'
+import { toast } from '@/app/notifications'
+import { consoleQuery } from '@/service/console'
+import { fetchAndMergeValidCompletionParams } from '@/utils/completion-params'
+import { getErrorMessage } from '@/utils/error-message'
+import { extractPluginId } from '../../utils/plugin'
+import ConfigVision from '../_base/components/config-vision'
+import VarReferencePicker from '../_base/components/variable/var-reference-picker'
+import ConfigPrompt from './components/config-prompt'
+import PanelMemorySection from './components/panel-memory-section'
+import PanelOutputSection from './components/panel-output-section'
+import ReasoningFormatConfig from './components/reasoning-format-config'
+import useConfig from './use-config'
+import { getLLMEnvironmentModel, getLLMModelIssue, LLMModelIssueCode } from './utils'
 
-const i18nPrefix = 'workflow.nodes.llm'
+const i18nPrefix = 'nodes.llm'
 
-const Panel: FC<NodePanelProps<LLMNodeType>> = ({
-  id,
-  data,
-}) => {
-  const { t } = useTranslation()
+const getModelSelectionKey = (
+  source: 'direct' | 'env',
+  provider: string,
+  modelName: string,
+  completionParams: LLMNodeType['model']['completion_params'],
+  environmentVariableName = '',
+) =>
+  `${source}:${environmentVariableName}:${provider}:${modelName}:${JSON.stringify(completionParams)}`
 
+const Panel = ({ id, data }: NodePanelProps<LLMNodeType>) => {
+  const { t } = useTranslation(['common', 'workflow', 'modelProvider', 'workflowModels'])
+  const resourceKind = useAtomValue(editorResourceKindAtom)
   const {
     readOnly,
     inputs,
+    model,
+    environmentVariables,
+    isEnvironmentModelSource,
     isChatModel,
-    isChatMode,
+    isChatflow,
     isCompletionModel,
     shouldShowContextTip,
     isVisionModel,
     handleModelChanged,
+    handleModelSourceChange,
+    handleModelSelectorChange,
     hasSetBlockStatus,
     handleCompletionParamsChange,
     handleContextVarChange,
@@ -58,117 +78,201 @@ const Panel: FC<NodePanelProps<LLMNodeType>> = ({
     handleMemoryChange,
     handleVisionResolutionEnabledChange,
     handleVisionResolutionChange,
-    isShowSingleRun,
-    hideSingleRun,
-    inputVarValues,
-    setInputVarValues,
-    visionFiles,
-    setVisionFiles,
-    contexts,
-    setContexts,
-    runningStatus,
     isModelSupportStructuredOutput,
     structuredOutputCollapsed,
     setStructuredOutputCollapsed,
     handleStructureOutputEnableChange,
     handleStructureOutputChange,
-    handleRun,
-    handleStop,
-    varInputs,
-    runResult,
-    filterJinjia2InputVar,
+    filterJinja2InputVar,
+    handleReasoningFormatChange,
   } = useConfig(id, data)
 
-  const model = inputs.model
+  const isProviderRequired =
+    getLLMModelIssue({ modelProvider: model?.provider }) === LLMModelIssueCode.providerRequired
+  const { data: isModelProviderInstalled = isProviderRequired } = useQuery(
+    consoleQuery.workspaces.current.modelProviders.summary.get.queryOptions({
+      select: (response) =>
+        isProviderRequired ||
+        response.data.some(
+          (provider) => extractPluginId(provider.provider) === extractPluginId(model.provider),
+        ),
+    }),
+  )
+  const hasModelWarning =
+    getLLMModelIssue({
+      modelProvider: model?.provider,
+      isModelProviderInstalled,
+    }) !== null
+  const selectedEnvironmentVariableName = inputs.model_selector?.[1]
+  const modelSelectionKey = getModelSelectionKey(
+    isEnvironmentModelSource ? 'env' : 'direct',
+    model.provider,
+    model.name,
+    model.completion_params,
+    selectedEnvironmentVariableName,
+  )
+  const modelSelectionKeyRef = useRef(modelSelectionKey)
+  const modelSelectionRequestGenerationRef = useRef(0)
+  useLayoutEffect(() => {
+    modelSelectionKeyRef.current = modelSelectionKey
+  }, [modelSelectionKey])
 
-  const singleRunForms = (() => {
-    const forms: FormProps[] = []
+  const handleModelChange = useCallback(
+    (model: { provider: string; modelId: string; mode?: string }) => {
+      const baselineSelectionKey = modelSelectionKeyRef.current
+      const requestGeneration = ++modelSelectionRequestGenerationRef.current
+      ;(async () => {
+        try {
+          const { params: filtered, removedDetails } = await fetchAndMergeValidCompletionParams(
+            model.provider,
+            model.modelId,
+            inputs.model.completion_params,
+            true,
+          )
+          if (
+            modelSelectionRequestGenerationRef.current !== requestGeneration ||
+            modelSelectionKeyRef.current !== baselineSelectionKey
+          )
+            return
+          const keys = Object.keys(removedDetails)
+          if (keys.length)
+            toast.warning(
+              `${t(($) => $['modelProvider.parametersInvalidRemoved'], { ns: 'modelProvider' })}: ${keys.map((k) => `${k} (${removedDetails[k]})`).join(', ')}`,
+            )
+          handleModelChanged(model, filtered)
+        } catch (error) {
+          if (
+            modelSelectionRequestGenerationRef.current !== requestGeneration ||
+            modelSelectionKeyRef.current !== baselineSelectionKey
+          )
+            return
+          toast.error(getErrorMessage(error) ?? t(($) => $.error, { ns: 'common' }))
+        }
+      })()
+    },
+    [handleModelChanged, inputs.model.completion_params, t],
+  )
 
-    if (varInputs.length > 0) {
-      forms.push(
-        {
-          label: t(`${i18nPrefix}.singleRun.variable`)!,
-          inputs: varInputs,
-          values: inputVarValues,
-          onChange: setInputVarValues,
-        },
-      )
-    }
+  const llmEnvironmentVariables = environmentVariables.filter(
+    (variable) => variable.value_type === 'llm',
+  )
 
-    if (inputs.context?.variable_selector && inputs.context?.variable_selector.length > 0) {
-      forms.push(
-        {
-          label: t(`${i18nPrefix}.context`)!,
-          inputs: [{
-            label: '',
-            variable: '#context#',
-            type: InputVarType.contexts,
-            required: false,
-          }],
-          values: { '#context#': contexts },
-          onChange: keyValue => setContexts(keyValue['#context#']),
-        },
-      )
-    }
+  const handleEnvironmentModelChange = useCallback(
+    (environmentVariableName: string) => {
+      const baselineSelectionKey = modelSelectionKeyRef.current
+      const requestGeneration = ++modelSelectionRequestGenerationRef.current
+      const modelSelector = ['env', environmentVariableName]
+      const selectedModel = getLLMEnvironmentModel(modelSelector, environmentVariables)
+      if (!selectedModel) {
+        handleModelSelectorChange(modelSelector)
+        return
+      }
+      if (selectedModel.completion_params !== undefined) {
+        handleModelSelectorChange(modelSelector, selectedModel.completion_params)
+        return
+      }
 
-    if (isVisionModel && data.vision?.enabled && data.vision?.configs?.variable_selector) {
-      const currentVariable = findVariableWhenOnLLMVision(data.vision.configs.variable_selector, availableVars)
-
-      forms.push(
-        {
-          label: t(`${i18nPrefix}.vision`)!,
-          inputs: [{
-            label: currentVariable?.variable as any,
-            variable: '#files#',
-            type: currentVariable?.formType as any,
-            required: false,
-          }],
-          values: { '#files#': visionFiles },
-          onChange: keyValue => setVisionFiles((keyValue as any)['#files#']),
-        },
-      )
-    }
-
-    return forms
-  })()
-
-  const handleModelChange = useCallback((model: {
-    provider: string
-    modelId: string
-    mode?: string
-  }) => {
-    handleCompletionParamsChange({})
-    handleModelChanged(model)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+      ;(async () => {
+        try {
+          const { params: filtered, removedDetails } = await fetchAndMergeValidCompletionParams(
+            selectedModel.provider,
+            selectedModel.name,
+            inputs.model.completion_params,
+            true,
+          )
+          if (
+            modelSelectionRequestGenerationRef.current !== requestGeneration ||
+            modelSelectionKeyRef.current !== baselineSelectionKey
+          )
+            return
+          const keys = Object.keys(removedDetails)
+          if (keys.length)
+            toast.warning(
+              `${t(($) => $['modelProvider.parametersInvalidRemoved'], { ns: 'modelProvider' })}: ${keys.map((key) => `${key} (${removedDetails[key]})`).join(', ')}`,
+            )
+          handleModelSelectorChange(modelSelector, filtered)
+        } catch (error) {
+          if (
+            modelSelectionRequestGenerationRef.current !== requestGeneration ||
+            modelSelectionKeyRef.current !== baselineSelectionKey
+          )
+            return
+          toast.error(getErrorMessage(error) ?? t(($) => $.error, { ns: 'common' }))
+        }
+      })()
+    },
+    [environmentVariables, handleModelSelectorChange, inputs.model, t],
+  )
 
   return (
-    <div className='mt-2'>
-      <div className='space-y-4 px-4 pb-4'>
+    <div className="mt-2">
+      <div className="space-y-4 px-4 pb-4">
         <Field
-          title={t(`${i18nPrefix}.model`)}
+          title={t(($) => $[`${i18nPrefix}.model`], { ns: 'workflowModels' })}
           required
+          warningDot={hasModelWarning}
+          operations={
+            resourceKind === 'snippet' && !isEnvironmentModelSource ? undefined : (
+              <FormInputTypeSwitch
+                value={isEnvironmentModelSource ? VarKindType.variable : VarKindType.constant}
+                readonly={readOnly}
+                onChange={(value) => {
+                  const useEnvironmentVariable = value === VarKindType.variable
+                  if (useEnvironmentVariable === isEnvironmentModelSource) return
+                  modelSelectionRequestGenerationRef.current++
+                  handleModelSourceChange(useEnvironmentVariable)
+                }}
+              />
+            )
+          }
         >
-          <ModelParameterModal
-            popupClassName='!w-[387px]'
-            isInWorkflow
-            isAdvancedMode={true}
-            mode={model?.mode}
-            provider={model?.provider}
-            completionParams={model?.completion_params}
-            modelId={model?.name}
-            setModel={handleModelChange}
-            onCompletionParamsChange={handleCompletionParamsChange}
-            hideDebugWithMultipleModel
-            debugWithMultipleModel={false}
-            readonly={readOnly}
-          />
+          <div className="space-y-2">
+            {isEnvironmentModelSource && (
+              <Select
+                value={selectedEnvironmentVariableName ?? null}
+                disabled={readOnly}
+                onValueChange={(nextValue) => nextValue && handleEnvironmentModelChange(nextValue)}
+              >
+                <SelectTrigger
+                  aria-label={t(($) => $[`${i18nPrefix}.model`], { ns: 'workflowModels' })}
+                  className="w-full"
+                >
+                  {selectedEnvironmentVariableName ??
+                    t(($) => $['nodes.common.typeSwitch.variable'], { ns: 'workflow' })}
+                </SelectTrigger>
+                <SelectContent>
+                  {llmEnvironmentVariables.map((variable) => (
+                    <SelectItem key={variable.id} value={variable.name}>
+                      <SelectItemText>{variable.name}</SelectItemText>
+                      <SelectItemIndicator />
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            <ModelParameterModal
+              popupClassName="w-[387px]!"
+              isInWorkflow
+              isAdvancedMode={true}
+              provider={model?.provider}
+              completionParams={model?.completion_params}
+              modelId={model?.name}
+              setModel={handleModelChange}
+              onCompletionParamsChange={handleCompletionParamsChange}
+              hideDebugWithMultipleModel
+              debugWithMultipleModel={false}
+              readonly={readOnly || isEnvironmentModelSource}
+              modelSelectorReadonly={isEnvironmentModelSource}
+              nodesOutputVars={availableVars}
+              availableNodes={availableNodesWithParent}
+            />
+          </div>
         </Field>
 
         {/* knowledge */}
         <Field
-          title={t(`${i18nPrefix}.context`)}
-          tooltip={t(`${i18nPrefix}.contextTooltip`)!}
+          title={t(($) => $[`${i18nPrefix}.context`], { ns: 'workflowModels' })}
+          tooltip={t(($) => $[`${i18nPrefix}.contextTooltip`], { ns: 'workflowModels' })}
         >
           <>
             <VarReferencePicker
@@ -180,7 +284,9 @@ const Panel: FC<NodePanelProps<LLMNodeType>> = ({
               filterVar={filterVar}
             />
             {shouldShowContextTip && (
-              <div className='text-xs font-normal leading-[18px] text-[#DC6803]'>{t(`${i18nPrefix}.notSetContextInPromptTip`)}</div>
+              <div className="text-xs leading-4.5 font-normal text-[#DC6803]">
+                {t(($) => $[`${i18nPrefix}.notSetContextInPromptTip`], { ns: 'workflowModels' })}
+              </div>
             )}
           </>
         </Field>
@@ -190,9 +296,9 @@ const Panel: FC<NodePanelProps<LLMNodeType>> = ({
           <ConfigPrompt
             readOnly={readOnly}
             nodeId={id}
-            filterVar={filterInputVar}
+            filterVar={isShowVars ? filterJinja2InputVar : filterInputVar}
             isChatModel={isChatModel}
-            isChatApp={isChatMode}
+            isChatApp={isChatflow}
             isShowContext
             payload={inputs.prompt_template}
             onChange={handlePromptChange}
@@ -205,9 +311,18 @@ const Panel: FC<NodePanelProps<LLMNodeType>> = ({
 
         {isShowVars && (
           <Field
-            title={t('workflow.nodes.templateTransform.inputVars')}
+            title={t(($) => $['nodes.templateTransform.inputVars'], { ns: 'workflow' })}
             operations={
-              !readOnly ? <AddButton2 onClick={handleAddEmptyVariable} /> : undefined
+              !readOnly ? (
+                <button
+                  type="button"
+                  aria-label={`${t(($) => $['operation.add'], { ns: 'common' })} ${t(($) => $['nodes.templateTransform.inputVars'], { ns: 'workflow' })}`}
+                  className="rounded-md border-none bg-transparent p-1 select-none hover:bg-state-base-hover focus-visible:outline-1 focus-visible:outline-offset-0 focus-visible:outline-components-input-border-active focus-visible:outline-solid"
+                  onClick={handleAddEmptyVariable}
+                >
+                  <span className="i-ri-add-line size-4 text-text-tertiary" aria-hidden="true" />
+                </button>
+              ) : undefined
             }
           >
             <VarList
@@ -216,65 +331,27 @@ const Panel: FC<NodePanelProps<LLMNodeType>> = ({
               list={inputs.prompt_config?.jinja2_variables || []}
               onChange={handleVarListChange}
               onVarNameChange={handleVarNameChange}
-              filterVar={filterJinjia2InputVar}
+              filterVar={filterJinja2InputVar}
               isSupportFileVar={false}
             />
           </Field>
         )}
 
-        {/* Memory put place examples. */}
-        {isChatMode && isChatModel && !!inputs.memory && (
-          <div className='mt-4'>
-            <div className='flex h-8 items-center justify-between rounded-lg bg-components-input-bg-normal pl-3 pr-2'>
-              <div className='flex items-center space-x-1'>
-                <div className='text-xs font-semibold uppercase text-text-secondary'>{t('workflow.nodes.common.memories.title')}</div>
-                <Tooltip
-                  popupContent={t('workflow.nodes.common.memories.tip')}
-                  triggerClassName='w-4 h-4'
-                />
-              </div>
-              <div className='flex h-[18px] items-center rounded-[5px] border border-divider-deep bg-components-badge-bg-dimm px-1 text-xs font-semibold uppercase text-text-tertiary'>{t('workflow.nodes.common.memories.builtIn')}</div>
-            </div>
-            {/* Readonly User Query */}
-            <div className='mt-4'>
-              <Editor
-                title={<div className='flex items-center space-x-1'>
-                  <div className='text-xs font-semibold uppercase text-text-secondary'>user</div>
-                  <Tooltip
-                    popupContent={
-                      <div className='max-w-[180px]'>{t('workflow.nodes.llm.roleDescription.user')}</div>
-                    }
-                    triggerClassName='w-4 h-4'
-                  />
-                </div>}
-                value={inputs.memory.query_prompt_template || '{{#sys.query#}}'}
-                onChange={handleSyeQueryChange}
-                readOnly={readOnly}
-                isShowContext={false}
-                isChatApp
-                isChatModel
-                hasSetBlockStatus={hasSetBlockStatus}
-                nodesOutputVars={availableVars}
-                availableNodes={availableNodesWithParent}
-                isSupportFileVar
-              />
-
-              {inputs.memory.query_prompt_template && !inputs.memory.query_prompt_template.includes('{{#sys.query#}}') && (
-                <div className='text-xs font-normal leading-[18px] text-[#DC6803]'>{t(`${i18nPrefix}.sysQueryInUser`)}</div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Memory */}
-        {isChatMode && (
+        {isChatflow && (
           <>
             <Split />
-            <MemoryConfig
-              readonly={readOnly}
-              config={{ data: inputs.memory }}
-              onChange={handleMemoryChange}
-              canSetRoleName={isCompletionModel}
+            <PanelMemorySection
+              readOnly={readOnly}
+              isChatflow={isChatflow}
+              isChatModel={isChatModel}
+              isCompletionModel={isCompletionModel}
+              inputs={inputs}
+              hasSetBlockStatus={hasSetBlockStatus}
+              availableVars={availableVars}
+              availableNodesWithParent={availableNodesWithParent}
+              resourceKind={resourceKind}
+              handleSyeQueryChange={handleSyeQueryChange}
+              handleMemoryChange={handleMemoryChange}
             />
           </>
         )}
@@ -289,75 +366,26 @@ const Panel: FC<NodePanelProps<LLMNodeType>> = ({
           config={inputs.vision?.configs}
           onConfigChange={handleVisionResolutionChange}
         />
-      </div>
-      <Split />
-      <OutputVars
-        collapsed={structuredOutputCollapsed}
-        onCollapse={setStructuredOutputCollapsed}
-        operations={
-          <div className='mr-4 flex shrink-0 items-center'>
-            {(!isModelSupportStructuredOutput && !!inputs.structured_output_enabled) && (
-              <Tooltip noDecoration popupContent={
-                <div className='w-[232px] rounded-xl border-[0.5px] border-components-panel-border bg-components-tooltip-bg px-4 py-3.5 shadow-lg backdrop-blur-[5px]'>
-                  <div className='title-xs-semi-bold text-text-primary'>{t('app.structOutput.modelNotSupported')}</div>
-                  <div className='body-xs-regular mt-1 text-text-secondary'>{t('app.structOutput.modelNotSupportedTip')}</div>
-                </div>
-              }>
-                <div>
-                  <RiAlertFill className='mr-1 size-4 text-text-warning-secondary' />
-                </div>
-              </Tooltip>
-            )}
-            <div className='system-xs-medium-uppercase mr-0.5 text-text-tertiary'>{t('app.structOutput.structured')}</div>
-            <Tooltip popupContent={
-              <div className='max-w-[150px]'>{t('app.structOutput.structuredTip')}</div>
-            }>
-              <div>
-                <RiQuestionLine className='size-3.5 text-text-quaternary' />
-              </div>
-            </Tooltip>
-            <Switch
-              className='ml-2'
-              defaultValue={!!inputs.structured_output_enabled}
-              onChange={handleStructureOutputEnableChange}
-              size='md'
-              disabled={readOnly}
-            />
-          </div>
-        }
-      >
-        <>
-          <VarItem
-            name='text'
-            type='string'
-            description={t(`${i18nPrefix}.outputVars.output`)}
-          />
-          {inputs.structured_output_enabled && (
-            <>
-              <Split className='mt-3' />
-              <StructureOutput
-                className='mt-4'
-                value={inputs.structured_output}
-                onChange={handleStructureOutputChange}
-              />
-            </>
-          )}
-        </>
-      </OutputVars>
-      {isShowSingleRun && (
-        <BeforeRunForm
-          nodeName={inputs.title}
-          nodeType={inputs.type}
-          onHide={hideSingleRun}
-          forms={singleRunForms}
-          runningStatus={runningStatus}
-          onRun={handleRun}
-          onStop={handleStop}
-          result={<ResultPanel {...runResult} showSteps={false} />}
+
+        {/* Reasoning Format */}
+        <ReasoningFormatConfig
+          // Default to tagged for backward compatibility
+          value={inputs.reasoning_format || 'tagged'}
+          onChange={handleReasoningFormatChange}
+          readonly={readOnly}
         />
-      )}
+      </div>
+      <PanelOutputSection
+        readOnly={readOnly}
+        inputs={inputs}
+        isModelSupportStructuredOutput={isModelSupportStructuredOutput}
+        structuredOutputCollapsed={structuredOutputCollapsed}
+        setStructuredOutputCollapsed={setStructuredOutputCollapsed}
+        handleStructureOutputEnableChange={handleStructureOutputEnableChange}
+        handleStructureOutputChange={handleStructureOutputChange}
+      />
     </div>
   )
 }
 
-export default React.memo(Panel)
+export default memo(Panel)

@@ -1,74 +1,75 @@
 'use client'
-import type { FC } from 'react'
-import React from 'react'
+
+import type { WorkflowLogFilterOptions, WorkflowLogQuery } from './log-filters'
+import type { LogIdentity } from '@/features/logs/filters/log-identity'
 import { useTranslation } from 'react-i18next'
-import dayjs from 'dayjs'
-import { RiCalendarLine } from '@remixicon/react'
-import quarterOfYear from 'dayjs/plugin/quarterOfYear'
-import type { QueryParam } from './index'
+import { trackEvent } from '@/app/components/base/amplitude/utils'
 import Chip from '@/app/components/base/chip'
-import Input from '@/app/components/base/input'
-dayjs.extend(quarterOfYear)
+import { SearchInput } from '@/app/components/base/search-input'
+import { LogIdentityField } from '@/features/logs/filters/log-identity-picker'
+import { LogTimeRangePicker } from '@/features/logs/filters/log-time-range-picker'
+import { consoleQuery } from '@/service/console'
 
-const today = dayjs()
-
-export const TIME_PERIOD_MAPPING: { [key: string]: { value: number; name: string } } = {
-  1: { value: 0, name: 'today' },
-  2: { value: 7, name: 'last7days' },
-  3: { value: 28, name: 'last4weeks' },
-  4: { value: today.diff(today.subtract(3, 'month'), 'day'), name: 'last3months' },
-  5: { value: today.diff(today.subtract(12, 'month'), 'day'), name: 'last12months' },
-  6: { value: today.diff(today.startOf('month'), 'day'), name: 'monthToDate' },
-  7: { value: today.diff(today.startOf('quarter'), 'day'), name: 'quarterToDate' },
-  8: { value: today.diff(today.startOf('year'), 'day'), name: 'yearToDate' },
-  9: { value: -1, name: 'allTime' },
-}
+const identityOptionsApi = consoleQuery.apps.byAppId.workflowAppLogs.identityOptions.get
 
 type IFilterProps = {
-  queryParams: QueryParam
-  setQueryParams: (v: QueryParam) => void
+  appId: string
+  queryParams: WorkflowLogQuery
+  setQueryParams: (value: WorkflowLogQuery) => void
+  filterOptions: WorkflowLogFilterOptions
+  identityOptions: LogIdentity[]
+  timezone: string
 }
 
-const Filter: FC<IFilterProps> = ({ queryParams, setQueryParams }: IFilterProps) => {
-  const { t } = useTranslation()
+export default function Filter({
+  appId,
+  queryParams,
+  setQueryParams,
+  filterOptions,
+  identityOptions,
+  timezone,
+}: IFilterProps) {
+  const { t } = useTranslation(['appLog', 'common'])
+
   return (
-    <div className='mb-2 flex flex-row flex-wrap gap-2'>
+    <>
       <Chip
-        value={queryParams.status || 'all'}
-        onSelect={(item) => {
-          setQueryParams({ ...queryParams, status: item.value as string })
+        label={t(($) => $['table.header.status'], { ns: 'appLog' })}
+        value={queryParams.status ?? 'all'}
+        onSelect={({ value: status }) => {
+          setQueryParams({ ...queryParams, status })
+          trackEvent('workflow_log_filter_status_selected', {
+            workflow_log_filter_status: status,
+          })
         }}
         onClear={() => setQueryParams({ ...queryParams, status: 'all' })}
-        items={[{ value: 'all', name: 'All' },
-          { value: 'succeeded', name: 'Success' },
-          { value: 'failed', name: 'Fail' },
-          { value: 'stopped', name: 'Stop' },
-        ]}
+        items={filterOptions.statuses.map(({ value, label }) => ({ value, name: label }))}
       />
-      <Chip
-        className='min-w-[150px]'
-        panelClassName='w-[270px]'
-        leftIcon={<RiCalendarLine className='h-4 w-4 text-text-secondary' />}
-        value={queryParams.period}
-        onSelect={(item) => {
-          setQueryParams({ ...queryParams, period: item.value })
-        }}
-        onClear={() => setQueryParams({ ...queryParams, period: '9' })}
-        items={Object.entries(TIME_PERIOD_MAPPING).map(([k, v]) => ({ value: k, name: t(`appLog.filter.period.${v.name}`) }))}
+      <LogTimeRangePicker
+        variant="toolbar"
+        value={queryParams}
+        options={filterOptions.periods}
+        clearedPeriod={filterOptions.clearedPeriod}
+        timezone={timezone}
+        allowCustom={filterOptions.allowCustom}
+        onChange={({ period, customRange }) =>
+          setQueryParams({ ...queryParams, period, customRange })
+        }
       />
-      <Input
-        wrapperClassName='w-[200px]'
-        showLeftIcon
-        showClearIcon
-        value={queryParams.keyword}
-        placeholder={t('common.operation.search')!}
-        onChange={(e) => {
-          setQueryParams({ ...queryParams, keyword: e.target.value })
-        }}
-        onClear={() => setQueryParams({ ...queryParams, keyword: '' })}
+      <LogIdentityField
+        variant="toolbar"
+        identityOptionsApi={identityOptionsApi}
+        params={{ app_id: appId }}
+        options={identityOptions}
+        value={queryParams.identities ?? []}
+        onChange={(identities) => setQueryParams({ ...queryParams, identities })}
       />
-    </div>
+      <SearchInput
+        className="w-50"
+        value={queryParams.keyword ?? ''}
+        placeholder={t(($) => $['operation.search'], { ns: 'common' })}
+        onValueChange={(keyword) => setQueryParams({ ...queryParams, keyword })}
+      />
+    </>
   )
 }
-
-export default Filter

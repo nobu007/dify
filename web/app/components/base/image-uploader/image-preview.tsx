@@ -1,14 +1,17 @@
-import type { FC } from 'react'
-import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { t } from 'i18next'
-import { createPortal } from 'react-dom'
-import { RiAddBoxLine, RiCloseLine, RiDownloadCloud2Line, RiFileCopyLine, RiZoomInLine, RiZoomOutLine } from '@remixicon/react'
-import { useHotkeys } from 'react-hotkeys-hook'
-import Tooltip from '@/app/components/base/tooltip'
-import Toast from '@/app/components/base/toast'
-import { noop } from 'lodash-es'
+import type { HotkeyRegistrationHandle } from '@tanstack/react-hotkeys'
+import type { MouseEvent, WheelEvent } from 'react'
+import { Dialog, DialogBackdrop, DialogPopup, DialogPortal } from '@langgenius/dify-ui/dialog'
+import { IconButton } from '@langgenius/dify-ui/icon-button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@langgenius/dify-ui/tooltip'
+import { getHotkeyManager } from '@tanstack/react-hotkeys'
+import { noop } from 'es-toolkit/function'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { toast } from '@/app/notifications'
+import { downloadBlob } from '@/utils/download'
 
 type ImagePreviewProps = {
+  open?: boolean
   url: string
   title: string
   onCancel: () => void
@@ -16,22 +19,46 @@ type ImagePreviewProps = {
   onNext?: () => void
 }
 
+const previewControlButtonClassName =
+  'border border-white/15 bg-black/75 text-text-primary-on-surface backdrop-blur-sm hover:border-white/30 hover:bg-black/90 hover:text-text-primary-on-surface'
+
 const isBase64 = (str: string): boolean => {
   try {
     return btoa(atob(str)) === str
-  }
-  catch (err) {
+  } catch {
     return false
   }
 }
 
-const ImagePreview: FC<ImagePreviewProps> = ({
-  url,
-  title,
-  onCancel,
-  onPrev,
-  onNext,
-}) => {
+const fetchImageAsPng = async (url: string): Promise<Blob> => {
+  // oxlint-disable-next-line no-restricted-globals -- Read arbitrary preview image URL or data URI bytes into a Blob for PNG clipboard conversion.
+  const response = await fetch(url)
+  if (!response.ok) throw new Error('Unable to load image')
+  const blob = await response.blob()
+  if (blob.type === 'image/png') return blob
+
+  const bitmap = await createImageBitmap(blob)
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Unable to convert image')
+    context.drawImage(bitmap, 0, 0)
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((png) => {
+        if (png) resolve(png)
+        else reject(new Error('Unable to encode image'))
+      }, 'image/png')
+    })
+  } finally {
+    bitmap.close()
+  }
+}
+
+function ImagePreviewContent({ url, title, onCancel, onPrev, onNext }: ImagePreviewProps) {
+  const previewRef = useRef<HTMLDivElement>(null)
+  const { t } = useTranslation(['common', 'workflow'])
   const [scale, setScale] = useState(1)
   const [position, setPosition] = useState({ x: 0, y: 0 })
   const [isDragging, setIsDragging] = useState(false)
@@ -41,149 +68,124 @@ const ImagePreview: FC<ImagePreviewProps> = ({
 
   const openInNewTab = () => {
     // Open in a new window, considering the case when the page is inside an iframe
-    if (url.startsWith('http') || url.startsWith('https')) {
+    if (url.startsWith('http') || url.startsWith('/')) {
       window.open(url, '_blank')
-    }
-    else if (url.startsWith('data:image')) {
+    } else if (url.startsWith('data:image') || isBase64(url)) {
       // Base64 image
       const win = window.open()
-      win?.document.write(`<img src="${url}" alt="${title}" />`)
-    }
-    else {
-      Toast.notify({
-        type: 'error',
-        message: `Unable to open image: ${url}`,
-      })
+      if (win) {
+        const image = win.document.createElement('img')
+        image.src = isBase64(url) ? `data:image/png;base64,${url}` : url
+        image.alt = title
+        win.document.body.appendChild(image)
+      }
+    } else {
+      toast.error(`Unable to open image: ${url}`)
     }
   }
 
-  const downloadImage = () => {
-    // Open in a new window, considering the case when the page is inside an iframe
-    if (url.startsWith('http') || url.startsWith('https')) {
-      const a = document.createElement('a')
-      a.href = url
-      a.target = '_blank'
-      a.download = title
-      a.click()
-    }
-    else if (url.startsWith('data:image')) {
-      // Base64 image
-      const a = document.createElement('a')
-      a.href = url
-      a.target = '_blank'
-      a.download = title
-      a.click()
-    }
-    else {
-      Toast.notify({
-        type: 'error',
-        message: `Unable to open image: ${url}`,
-      })
+  const downloadImage = async () => {
+    try {
+      // oxlint-disable-next-line no-restricted-globals -- Read arbitrary preview image URL or data URI bytes into a Blob for browser download.
+      const response = await fetch(isBase64(url) ? `data:image/png;base64,${url}` : url)
+      if (!response.ok) throw new Error('Unable to load image')
+      const data = await response.blob()
+      const extensions: Record<string, string> = {
+        'image/png': 'png',
+        'image/jpeg': 'jpg',
+        'image/gif': 'gif',
+        'image/webp': 'webp',
+        'image/avif': 'avif',
+        'image/svg+xml': 'svg',
+      }
+      const extension = extensions[data.type]
+      const fileName = title.trim() || (extension ? `image.${extension}` : 'image')
+      downloadBlob({ data, fileName })
+    } catch {
+      toast.error(t(($) => $['operation.downloadFailed'], { ns: 'common' }))
     }
   }
 
   const zoomIn = () => {
-    setScale(prevScale => Math.min(prevScale * 1.2, 15))
+    setScale((prevScale) => Math.min(prevScale * 1.2, 15))
   }
 
   const zoomOut = () => {
     setScale((prevScale) => {
       const newScale = Math.max(prevScale / 1.2, 0.5)
-      if (newScale === 1)
-        setPosition({ x: 0, y: 0 }) // Reset position when fully zoomed out
+      if (newScale === 1) setPosition({ x: 0, y: 0 }) // Reset position when fully zoomed out
 
       return newScale
     })
   }
 
-  const imageBase64ToBlob = (base64: string, type = 'image/png'): Blob => {
-    const byteCharacters = atob(base64)
-    const byteArrays = []
-
-    for (let offset = 0; offset < byteCharacters.length; offset += 512) {
-      const slice = byteCharacters.slice(offset, offset + 512)
-      const byteNumbers = Array.from({ length: slice.length })
-      for (let i = 0; i < slice.length; i++)
-        byteNumbers[i] = slice.charCodeAt(i)
-
-      const byteArray = new Uint8Array(byteNumbers as any)
-      byteArrays.push(byteArray)
-    }
-
-    return new Blob(byteArrays, { type })
-  }
-
   const imageCopy = useCallback(() => {
     const shareImage = async () => {
       try {
-        const base64Data = url.split(',')[1]
-        const blob = imageBase64ToBlob(base64Data, 'image/png')
+        if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined')
+          throw new Error('Image clipboard is unavailable')
 
+        const png = fetchImageAsPng(isBase64(url) ? `data:image/png;base64,${url}` : url)
+        // Handle a rejected fetch even if clipboard permission is denied before
+        // the browser consumes the item. Keep write in the click gesture for Safari.
+        void png.catch(noop)
         await navigator.clipboard.write([
           new ClipboardItem({
-            [blob.type]: blob,
+            'image/png': png,
           }),
         ])
         setIsCopied(true)
 
-        Toast.notify({
-          type: 'success',
-          message: t('common.operation.imageCopied'),
-        })
-      }
-      catch (err) {
+        toast.success(t(($) => $['operation.imageCopied'], { ns: 'common' }))
+      } catch (err) {
         console.error('Failed to copy image:', err)
 
-        const link = document.createElement('a')
-        link.href = url
-        link.download = `${title}.png`
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-
-        Toast.notify({
-          type: 'info',
-          message: t('common.operation.imageDownloaded'),
-        })
+        setIsCopied(false)
+        toast.error(t(($) => $['operation.imageCopyFailed'], { ns: 'common' }))
       }
     }
     shareImage()
-  }, [title, url])
+  }, [t, url])
 
-  const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.deltaY < 0)
-      zoomIn()
-    else
-      zoomOut()
+  const handleWheel = useCallback((e: WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY < 0) zoomIn()
+    else zoomOut()
   }, [])
 
-  const handleMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    if (scale > 1) {
-      setIsDragging(true)
-      dragStartRef.current = { x: e.clientX - position.x, y: e.clientY - position.y }
-    }
-  }, [scale, position])
-
-  const handleMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    if (isDragging && scale > 1) {
-      const deltaX = e.clientX - dragStartRef.current.x
-      const deltaY = e.clientY - dragStartRef.current.y
-
-      // Calculate boundaries
-      const imgRect = imgRef.current?.getBoundingClientRect()
-      const containerRect = imgRef.current?.parentElement?.getBoundingClientRect()
-
-      if (imgRect && containerRect) {
-        const maxX = (imgRect.width * scale - containerRect.width) / 2
-        const maxY = (imgRect.height * scale - containerRect.height) / 2
-
-        setPosition({
-          x: Math.max(-maxX, Math.min(maxX, deltaX)),
-          y: Math.max(-maxY, Math.min(maxY, deltaY)),
-        })
+  const handleMouseDown = useCallback(
+    (e: MouseEvent<HTMLDivElement>) => {
+      if (scale > 1) {
+        setIsDragging(true)
+        dragStartRef.current = { x: e.clientX - position.x, y: e.clientY - position.y }
       }
-    }
-  }, [isDragging, scale])
+    },
+    [scale, position],
+  )
+
+  const handleMouseMove = useCallback(
+    (e: MouseEvent<HTMLDivElement>) => {
+      if (isDragging && scale > 1) {
+        const deltaX = e.clientX - dragStartRef.current.x
+        const deltaY = e.clientY - dragStartRef.current.y
+
+        // Calculate boundaries
+        const imgRect = imgRef.current?.getBoundingClientRect()
+        const containerRect = imgRef.current?.parentElement?.getBoundingClientRect()
+
+        if (imgRect && containerRect) {
+          // The image rectangle already includes its scale; position uses viewport pixels.
+          const maxX = Math.max(0, (imgRect.width - containerRect.width) / 2)
+          const maxY = Math.max(0, (imgRect.height - containerRect.height) / 2)
+
+          setPosition({
+            x: Math.max(-maxX, Math.min(maxX, deltaX)),
+            y: Math.max(-maxY, Math.min(maxY, deltaY)),
+          })
+        }
+      }
+    },
+    [isDragging, scale],
+  )
 
   const handleMouseUp = useCallback(() => {
     setIsDragging(false)
@@ -196,73 +198,187 @@ const ImagePreview: FC<ImagePreviewProps> = ({
     }
   }, [handleMouseUp])
 
-  useHotkeys('esc', onCancel)
-  useHotkeys('up', zoomIn)
-  useHotkeys('down', zoomOut)
-  useHotkeys('left', onPrev || noop)
-  useHotkeys('right', onNext || noop)
+  const previousHotkeyRef = useRef<HotkeyRegistrationHandle | null>(null)
+  const nextHotkeyRef = useRef<HotkeyRegistrationHandle | null>(null)
+  const handleZoomIn = useEffectEvent(zoomIn)
+  const handleZoomOut = useEffectEvent(zoomOut)
+  const handlePrevious = useEffectEvent(() => onPrev?.())
+  const handleNext = useEffectEvent(() => onNext?.())
 
-  return createPortal(
-    <div className='image-preview-container fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 p-8'
-      onClick={e => e.stopPropagation()}
-      onWheel={handleWheel}
-      onMouseDown={handleMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
-      style={{ cursor: scale > 1 ? 'move' : 'default' }}
-      tabIndex={-1}>
-      { }
-      <img
-        ref={imgRef}
-        alt={title}
-        src={isBase64(url) ? `data:image/png;base64,${url}` : url}
-        className='max-h-full max-w-full'
-        style={{
-          transform: `scale(${scale}) translate(${position.x}px, ${position.y}px)`,
-          transition: isDragging ? 'none' : 'transform 0.2s ease-in-out',
-        }}
-      />
-      <Tooltip popupContent={t('common.operation.copyImage')}>
-        <div className='absolute right-48 top-6 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg'
-          onClick={imageCopy}>
-          {isCopied
-            ? <RiFileCopyLine className='h-4 w-4 text-green-500' />
-            : <RiFileCopyLine className='h-4 w-4 text-gray-500' />}
-        </div>
-      </Tooltip>
-      <Tooltip popupContent={t('common.operation.zoomOut')}>
-        <div className='absolute right-40 top-6 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg'
-          onClick={zoomOut}>
-          <RiZoomOutLine className='h-4 w-4 text-gray-500' />
-        </div>
-      </Tooltip>
-      <Tooltip popupContent={t('common.operation.zoomIn')}>
-        <div className='absolute right-32 top-6 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg'
-          onClick={zoomIn}>
-          <RiZoomInLine className='h-4 w-4 text-gray-500' />
-        </div>
-      </Tooltip>
-      <Tooltip popupContent={t('common.operation.download')}>
-        <div className='absolute right-24 top-6 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg'
-          onClick={downloadImage}>
-          <RiDownloadCloud2Line className='h-4 w-4 text-gray-500' />
-        </div>
-      </Tooltip>
-      <Tooltip popupContent={t('common.operation.openInNewTab')}>
-        <div className='absolute right-16 top-6 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg'
-          onClick={openInNewTab}>
-          <RiAddBoxLine className='h-4 w-4 text-gray-500' />
-        </div>
-      </Tooltip>
-      <Tooltip popupContent={t('common.operation.cancel')}>
+  useEffect(() => {
+    const target = previewRef.current
+    if (!target) return
+    // React hotkeys run at document, beyond DialogPopup's arrow propagation boundary.
+    const manager = getHotkeyManager()
+    const zoomInHotkey = manager.register('ArrowUp', () => handleZoomIn(), { target })
+    const zoomOutHotkey = manager.register('ArrowDown', () => handleZoomOut(), { target })
+    const previousHotkey = manager.register('ArrowLeft', () => handlePrevious(), {
+      target,
+      enabled: false,
+      requireReset: true,
+    })
+    const nextHotkey = manager.register('ArrowRight', () => handleNext(), {
+      target,
+      enabled: false,
+      requireReset: true,
+    })
+    previousHotkeyRef.current = previousHotkey
+    nextHotkeyRef.current = nextHotkey
+    return () => {
+      zoomInHotkey.unregister()
+      zoomOutHotkey.unregister()
+      previousHotkey.unregister()
+      nextHotkey.unregister()
+      previousHotkeyRef.current = null
+      nextHotkeyRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    previousHotkeyRef.current?.setOptions({ enabled: !!onPrev })
+    nextHotkeyRef.current?.setOptions({ enabled: !!onNext })
+  }, [onPrev, onNext])
+
+  const copyImageLabel = t(($) => $['operation.copyImage'], { ns: 'common' })
+  const zoomOutLabel = t(($) => $['operation.zoomOut'], { ns: 'common' })
+  const zoomInLabel = t(($) => $['operation.zoomIn'], { ns: 'common' })
+  const downloadLabel = t(($) => $['operation.download'], { ns: 'common' })
+  const openInNewTabLabel = t(($) => $['operation.openInNewTab'], { ns: 'common' })
+  const cancelLabel = t(($) => $['operation.cancel'], { ns: 'common' })
+
+  const actions = [
+    {
+      key: 'copy',
+      label: copyImageLabel,
+      onClick: imageCopy,
+      iconClassName: isCopied
+        ? 'i-ri-file-copy-line size-4 text-green-400'
+        : 'i-ri-file-copy-line size-4',
+    },
+    {
+      key: 'zoomOut',
+      label: zoomOutLabel,
+      onClick: zoomOut,
+      iconClassName: 'i-ri-zoom-out-line size-4',
+    },
+    {
+      key: 'zoomIn',
+      label: zoomInLabel,
+      onClick: zoomIn,
+      iconClassName: 'i-ri-zoom-in-line size-4',
+    },
+    {
+      key: 'download',
+      label: downloadLabel,
+      onClick: downloadImage,
+      iconClassName: 'i-ri-download-cloud-2-line size-4',
+    },
+    {
+      key: 'openInNewTab',
+      label: openInNewTabLabel,
+      onClick: openInNewTab,
+      iconClassName: 'i-ri-add-box-line size-4',
+    },
+  ]
+
+  return (
+    <>
+      <DialogBackdrop className="bg-transparent!" />
+      <DialogPopup
+        ref={previewRef}
+        aria-label={title.trim() || t(($) => $['common.preview'], { ns: 'workflow' })}
+        className="image-preview-container fixed inset-0 flex h-dvh w-screen items-center justify-center overflow-hidden bg-black/80 p-8"
+      >
+        {/* oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- Pointer drag-pan canvas intentionally stays out of Tab order while toolbar IconButtons expose keyboard zoom and view controls. */}
         <div
-          className='absolute right-6 top-6 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg bg-white/8 backdrop-blur-[2px]'
-          onClick={onCancel}>
-          <RiCloseLine className='h-4 w-4 text-gray-500' />
+          data-testid="image-preview-container"
+          tabIndex={-1}
+          className="flex size-full items-center justify-center"
+          onWheel={handleWheel}
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
+          style={{ cursor: scale > 1 ? 'move' : 'default' }}
+        >
+          <img
+            ref={imgRef}
+            draggable={false}
+            alt={title}
+            src={isBase64(url) ? `data:image/png;base64,${url}` : url}
+            className="max-h-full max-w-full"
+            style={{
+              transform: `translate(${position.x}px, ${position.y}px) scale(${scale})`,
+              transition: isDragging ? 'none' : 'transform 0.2s ease-in-out',
+            }}
+            data-testid="image-preview-image"
+          />
         </div>
-      </Tooltip>
-    </div>,
-    document.body,
+        <div className="absolute inset-e-6 top-6 flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            {actions.map((action) => (
+              <Tooltip key={action.key}>
+                <TooltipTrigger
+                  render={
+                    <IconButton
+                      size="lg"
+                      aria-label={action.label}
+                      className={previewControlButtonClassName}
+                      onClick={action.onClick}
+                    >
+                      <span className={action.iconClassName} aria-hidden="true" />
+                    </IconButton>
+                  }
+                />
+                <TooltipContent>{action.label}</TooltipContent>
+              </Tooltip>
+            ))}
+          </div>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <IconButton
+                  size="lg"
+                  aria-label={cancelLabel}
+                  className={previewControlButtonClassName}
+                  onClick={onCancel}
+                >
+                  <span className="i-ri-close-line size-4" aria-hidden="true" />
+                </IconButton>
+              }
+            />
+            <TooltipContent>{cancelLabel}</TooltipContent>
+          </Tooltip>
+        </div>
+      </DialogPopup>
+    </>
+  )
+}
+
+function ImagePreview({ open = true, url, title, onCancel, onPrev, onNext }: ImagePreviewProps) {
+  const [retained, setRetained] = useState({ url, title })
+  if (open && url && (url !== retained.url || title !== retained.title)) setRetained({ url, title })
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onCancel()
+      }}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen) setRetained({ url: '', title: '' })
+      }}
+      disablePointerDismissal
+    >
+      <DialogPortal>
+        <ImagePreviewContent
+          url={url || retained.url}
+          title={url ? title : retained.title}
+          onCancel={onCancel}
+          onPrev={onPrev}
+          onNext={onNext}
+        />
+      </DialogPortal>
+    </Dialog>
   )
 }
 

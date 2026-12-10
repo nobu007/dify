@@ -1,93 +1,133 @@
 # Dify Backend API
 
-## Usage
+## Setup and Run
+
+[`uv`](https://docs.astral.sh/uv/), Docker Compose, and the Node.js and pnpm versions pinned in the root `package.json` are required. Run the commands below from the repository root, with each long-running service in its own terminal.
+
+### Using scripts (recommended)
+
+1. Run setup for a new checkout (copies env files and installs dependencies). This overwrites `api/.env`, `web/.env.local`, and `docker/middleware.env`; preserve existing configuration before rerunning it.
+
+   ```bash
+   ./dev/setup
+   ```
+
+1. Review `api/.env`, `web/.env.local`, and `docker/middleware.env` values (see the `SECRET_KEY` note below).
+
+1. Start middleware (PostgreSQL/Redis/Weaviate).
+
+   ```bash
+   ./dev/start-docker-compose
+   ```
+
+1. Start backend (runs migrations first).
+
+   ```bash
+   ./dev/start-api
+   ```
+
+1. Start Dify [web](../web) service.
+
+   ```bash
+   ./dev/start-web
+   ```
+
+   `./dev/setup` and `./dev/start-web` install JavaScript dependencies through the repository root workspace, so you do not need a separate `cd web && pnpm install` step.
+
+1. Set up your application by visiting `http://localhost:3000`.
+
+1. Start the worker service (executes queued async tasks).
+
+   ```bash
+   ./dev/start-worker
+   ```
+
+1. Start Celery Beat when scheduled tasks are needed. This is required when
+   `KNOWLEDGE_FS_LIFECYCLE_WORKER_ENABLED=true` so provisioning and deletion
+   outbox commands are dispatched to the lifecycle worker.
+
+   ```bash
+   ./dev/start-beat
+   ```
+
+### Environment notes
 
 > [!IMPORTANT]
-> 
-> In the v1.3.0 release, `poetry` has been replaced with
-> [`uv`](https://docs.astral.sh/uv/) as the package manager
-> for Dify API backend service.
+>
+> When the frontend and backend run on different subdomains, set COOKIE_DOMAIN to the site’s top-level domain (e.g., `example.com`). The frontend and backend must be under the same top-level domain in order to share authentication cookies.
 
-1. Start the docker-compose stack
+Leave `SECRET_KEY` empty to let Dify generate a persistent key in the storage directory. To manage it explicitly, generate a value with `openssl rand -base64 42` and set `SECRET_KEY` in `api/.env`.
 
-   The backend require some middleware, including PostgreSQL, Redis, and Weaviate, which can be started together using `docker-compose`.
+### Hosted AI credits (Cloud)
 
-   ```bash
-   cd ../docker
-   cp middleware.env.example middleware.env
-   # change the profile to other vector database if you are not using weaviate
-   docker compose -f docker-compose.middleware.yaml --profile weaviate -p dify up -d
-   cd ../api
-   ```
+`HOSTED_<PROVIDER>_TRIAL_MODELS` and `HOSTED_<PROVIDER>_PAID_MODELS` accept comma-separated model IDs. A workspace uses only its plan's list. `HOSTED_MODEL_CREDIT_CONFIG` sets prices by the same IDs (default: 1 credit); a price does not grant access.
 
-2. Copy `.env.example` to `.env`
+For example, with OpenAI hosting credentials configured:
 
-   ```cli
-   cp .env.example .env 
-   ```
-3. Generate a `SECRET_KEY` in the `.env` file.
+```dotenv
+HOSTED_OPENAI_TRIAL_ENABLED=true
+HOSTED_OPENAI_TRIAL_MODELS=gpt-4o-mini
+HOSTED_OPENAI_PAID_ENABLED=true
+HOSTED_OPENAI_PAID_MODELS=gpt-4o
+HOSTED_MODEL_CREDIT_CONFIG=gpt-4o:0
+```
 
-   bash for Linux
-   ```bash for Linux
-   sed -i "/^SECRET_KEY=/c\SECRET_KEY=$(openssl rand -base64 42)" .env
-   ```
-   bash for Mac
-   ```bash for Mac
-   secret_key=$(openssl rand -base64 42)
-   sed -i '' "/^SECRET_KEY=/c\\
-   SECRET_KEY=${secret_key}" .env
-   ```
+A paid workspace can use hosted `gpt-4o` even with no remaining credits. A trial workspace cannot use it on hosted credentials, regardless of balance. To offer a model to both plans, include its ID in both lists. An empty list means **no name restriction** on the provider's hosted models; to close a bucket, turn off its `*_ENABLED` flag.
 
-4. Create environment.
+### Timezones and local-time conversion
 
-   Dify API service uses [UV](https://docs.astral.sh/uv/) to manage dependencies.
-   First, you need to add the uv package manager, if you don't have it already.
+The backend uses `zoneinfo` with the system IANA timezone database, falling back to the explicitly required `tzdata` package. `LOG_TZ` is validated when configuration loads. Valid names and aliases are accepted, and differently cased names such as `utc` and `asia/shanghai` are resolved to their canonical spelling when needed. Unknown nonempty values are rejected; they never silently fall back to UTC. Explicit `None` and empty-string values retain their existing unset behavior.
 
-   ```bash
-   pip install uv
-   # Or on macOS
-   brew install uv
-   ```
+When parsing a local time without an explicit UTC offset, `parse_time_range` and the Time conversion tools apply these rules:
 
-5. Install dependencies
+- A repeated time resolves to its **later occurrence**.
+- A nonexistent time shifts **forward by the actual size of the timezone transition**, preserving its position within the gap. The returned local time is normalized to a real wall-clock time.
 
-   ```bash
-   uv sync --dev
-   ```
-
-6. Run migrate
-
-   Before the first launch, migrate the database to the latest version.
-
-   ```bash
-   uv run flask db upgrade
-   ```
-
-7. Start backend
-
-   ```bash
-   uv run flask run --host 0.0.0.0 --port=5001 --debug
-   ```
-
-8. Start Dify [web](../web) service.
-9. Setup your application by visiting `http://localhost:3000`.
-10. If you need to handle and debug the async tasks (e.g. dataset importing and documents indexing), please start the worker service.
-
-   ```bash
-   uv run celery -A app.celery worker -P gevent -c 1 --loglevel INFO -Q dataset,generation,mail,ops_trace,app_deletion
-   ```
+The `pytz` migration intentionally changes the repeated-hour choice in `Europe/Dublin`: `2024-10-27 01:30` now resolves to `01:30Z` (`01:30+00:00`), whereas the previous `is_dst=False` policy selected `00:30Z` (`01:30+01:00`). Both instants exist; the new policy consistently chooses by chronological order rather than by the timezone database's DST label. New York's existing later-occurrence behavior is preserved.
 
 ## Testing
 
-1. Install dependencies for both the backend and the test environment
+Test real production behavior with real objects. Do not use mocks, `SimpleNamespace`, or other shortcuts that bypass real testing.
 
-   ```bash
-   uv sync --dev
-   ```
+Backend unit-test directories must exactly mirror the production code's relative directory structure, and filenames must match the production filenames with a `test_` prefix. For example, `api/libs/schedule_utils.py` maps to `api/tests/unit_tests/libs/test_schedule_utils.py`.
 
-2. Run the tests locally with mocked system environment variables in `tool.pytest_env` section in `pyproject.toml`
+Apply the same rule to provider-local suites: `<provider>/src/<package>/module.py` maps to `<provider>/tests/unit_tests/src/<package>/test_module.py`.
 
-   ```bash
-   uv run -P api bash dev/pytest/pytest_all_tests.sh
-   ```
+Run from the repository root:
 
+```bash
+uv sync --project api --group dev
+make test
+make test TARGET_TESTS=./api/tests/unit_tests/<path>
+make lint
+make type-check
+```
+
+`make test` includes provider unit tests and runs controller tests separately. Integration suites are CI-only and are not expected to run locally. Test environment defaults live in `api/pyproject.toml` under `tool.pytest_env`; see the backend [agent guide](AGENTS.md) for package conventions.
+
+## API contracts
+
+Service API requests that resolve an EndUser are forbidden when the app's current
+published workflow declares EndUser tool authentication. A caller-supplied `user`
+identifier is not proof of personal authorization. This applies to both app API
+keys and resource access tokens, before any EndUser is provisioned or logged in.
+App/account-only operations remain available, and unpublished draft requirements
+do not change access to the current publication.
+Execution also checks the selected workflow version, including explicit historical
+versions and graphs reloaded by queued or resumed tasks. These paths cannot bypass
+the restriction by selecting a different publication after app-level admission.
+
+The [API schema guide](controllers/API_SCHEMA_GUIDE.md) owns schema changes and verification. Generate the OpenAPI specifications and TypeScript/Zod contracts through the workspace script:
+
+```bash
+pnpm -C packages/contracts gen-api-contract
+```
+
+Refresh the checked-in Markdown reference with:
+
+```bash
+uv run --project api python api/dev/generate_swagger_markdown_docs.py \
+  --swagger-dir packages/contracts/openapi --markdown-dir api/openapi/markdown --keep-swagger-json
+```
+
+Update the backend schema owner and regenerate contracts instead of converting types manually or editing generated files.

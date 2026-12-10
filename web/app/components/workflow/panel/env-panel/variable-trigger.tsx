@@ -1,56 +1,48 @@
 'use client'
-import React from 'react'
-import { useTranslation } from 'react-i18next'
-import { RiAddLine } from '@remixicon/react'
-import Button from '@/app/components/base/button'
-import VariableModal from '@/app/components/workflow/panel/env-panel/variable-modal'
-import {
-  PortalToFollowElem,
-  PortalToFollowElemContent,
-  PortalToFollowElemTrigger,
-} from '@/app/components/base/portal-to-follow-elem'
+import type { SetStateAction } from 'react'
 import type { EnvironmentVariable } from '@/app/components/workflow/types'
+import { Button } from '@langgenius/dify-ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '@langgenius/dify-ui/popover'
+import { useCallback } from 'react'
+import { useTranslation } from 'react-i18next'
+import VariableModal from './variable-modal'
 
 type Props = {
   open: boolean
-  setOpen: (value: React.SetStateAction<boolean>) => void
+  setOpen: (value: SetStateAction<boolean>) => void
   env?: EnvironmentVariable
   onClose: () => void
   onSave: (env: EnvironmentVariable) => void
 }
 
-const VariableTrigger = ({
-  open,
-  setOpen,
-  env,
-  onClose,
-  onSave,
-}: Props) => {
-  const { t } = useTranslation()
+const VariableTrigger = ({ open, setOpen, env, onClose, onSave }: Props) => {
+  const { t } = useTranslation(['workflow'])
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      setOpen(nextOpen)
+      if (!nextOpen) onClose()
+    },
+    [onClose, setOpen],
+  )
 
   return (
-    <PortalToFollowElem
-      open={open}
-      onOpenChange={() => {
-        setOpen(v => !v)
-        open && onClose()
-      }}
-      placement='left-start'
-      offset={{
-        mainAxis: 8,
-        alignmentAxis: -104,
-      }}
-    >
-      <PortalToFollowElemTrigger onClick={() => {
-        setOpen(v => !v)
-        open && onClose()
-      }}>
-        <Button variant='primary'>
-          <RiAddLine className='mr-1 h-4 w-4' />
-          <span className='system-sm-medium'>{t('workflow.env.envPanelButton')}</span>
-        </Button>
-      </PortalToFollowElemTrigger>
-      <PortalToFollowElemContent className='z-[11]'>
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger
+        render={
+          <Button variant="primary">
+            <span aria-hidden="true" className="i-ri-add-line size-4" />
+            <span className="system-sm-medium">
+              {t(($) => $['env.envPanelButton'], { ns: 'workflow' })}
+            </span>
+          </Button>
+        }
+      />
+      <PopoverContent
+        side="left"
+        align="start"
+        alignOffset={-104}
+        className="border-none bg-transparent shadow-none"
+      >
         <VariableModal
           env={env}
           onSave={onSave}
@@ -59,8 +51,8 @@ const VariableTrigger = ({
             setOpen(false)
           }}
         />
-      </PortalToFollowElemContent>
-    </PortalToFollowElem>
+      </PopoverContent>
+    </Popover>
   )
 }
 

@@ -1,30 +1,35 @@
 'use client'
-import type { FC } from 'react'
-import React from 'react'
-import type { ToolWithProvider } from '../../../types'
-import Tool from '../tool'
-import type { BlockEnum } from '../../../types'
-import { ViewType } from '../../view-type-select'
+import type { BlockEnum, ToolWithProvider } from '../../../types'
 import type { ToolDefaultValue, ToolValue } from '../../types'
+import type { ToolActionPreviewCardHandle } from '../action-item'
+import { memo } from 'react'
+import { ViewType } from '../../types'
+import Tool from '../tool'
 
 type Props = {
   groupName: string
   toolList: ToolWithProvider[]
+  previewCardHandle: ToolActionPreviewCardHandle
   hasSearchText: boolean
-  onSelect: (type: BlockEnum, tool?: ToolDefaultValue) => void
+  onSelect: (type: BlockEnum, tool: ToolDefaultValue) => void
+  canNotSelectMultiple?: boolean
+  onSelectMultiple?: (type: BlockEnum, tools: ToolDefaultValue[]) => void
   selectedTools?: ToolValue[]
 }
 
-const Item: FC<Props> = ({
+const Item = ({
   groupName,
   toolList,
+  previewCardHandle,
   hasSearchText,
   onSelect,
+  canNotSelectMultiple,
+  onSelectMultiple,
   selectedTools,
-}) => {
+}: Props) => {
   return (
     <div>
-      <div className='flex h-[22px] items-center px-3 text-xs font-medium text-text-tertiary'>
+      <div className="flex h-5.5 items-center px-3 text-xs font-medium text-text-tertiary">
         {groupName}
       </div>
       <div>
@@ -32,10 +37,12 @@ const Item: FC<Props> = ({
           <Tool
             key={tool.id}
             payload={tool}
+            previewCardHandle={previewCardHandle}
             viewType={ViewType.tree}
-            isShowLetterIndex={false}
             hasSearchText={hasSearchText}
             onSelect={onSelect}
+            canNotSelectMultiple={canNotSelectMultiple}
+            onSelectMultiple={onSelectMultiple}
             selectedTools={selectedTools}
           />
         ))}
@@ -44,4 +51,4 @@ const Item: FC<Props> = ({
   )
 }
 
-export default React.memo(Item)
+export default memo(Item)

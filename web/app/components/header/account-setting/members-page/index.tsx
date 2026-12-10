@@ -1,180 +1,686 @@
 'use client'
-import { useState } from 'react'
-import useSWR from 'swr'
-import dayjs from 'dayjs'
-import 'dayjs/locale/zh-cn'
-import relativeTime from 'dayjs/plugin/relativeTime'
-import { useContext } from 'use-context-selector'
-import { RiUserAddLine } from '@remixicon/react'
+import type { AccountWithRoleResponse } from '@dify/contracts/api/console/workspaces/types.gen'
+import type { DialogActions } from '@langgenius/dify-ui/dialog'
+import type { Invitee } from './invited-row'
+import {
+  AlertDialog,
+  AlertDialogBody,
+  AlertDialogCancelButton,
+  AlertDialogConfirmButton,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  createAlertDialogHandle,
+} from '@langgenius/dify-ui/alert-dialog'
+import { Avatar, AvatarFallback, AvatarImage } from '@langgenius/dify-ui/avatar'
+import { cn } from '@langgenius/dify-ui/cn'
+import { Dialog, DialogContent, DialogTrigger } from '@langgenius/dify-ui/dialog'
+import { Fieldset } from '@langgenius/dify-ui/fieldset'
+import { IconButton } from '@langgenius/dify-ui/icon-button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@langgenius/dify-ui/tooltip'
+import { isDefinedError } from '@orpc/client'
+import {
+  useMutation,
+  usePrefetchQuery,
+  useSuspenseQueries,
+  useSuspenseQuery,
+} from '@tanstack/react-query'
+import { useAtomValue } from 'jotai'
+import { Suspense, useRef, useState, useTransition } from 'react'
 import { useTranslation } from 'react-i18next'
-import InviteModal from './invite-modal'
-import InvitedModal from './invited-modal'
-import EditWorkspaceModal from './edit-workspace-modal'
-import Operation from './operation'
-import { fetchMembers } from '@/service/common'
-import I18n from '@/context/i18n'
-import { useAppContext } from '@/context/app-context'
-import Avatar from '@/app/components/base/avatar'
-import type { InvitationResult } from '@/models/common'
-import { useProviderContext } from '@/context/provider-context'
-import { Plan } from '@/app/components/billing/type'
-import Button from '@/app/components/base/button'
+import { useLocale } from '#i18n'
+import {
+  Pagination,
+  PaginationContent,
+  PaginationNavigation,
+  PaginationNext,
+  PaginationPageJump,
+  PaginationPageList,
+  PaginationPrevious,
+} from '@/app/components/base/pagination'
+import { WorkspaceAvatar } from '@/app/components/base/workspace-avatar'
+import { getCountQuota, isQuotaReached } from '@/app/components/billing/quota'
 import UpgradeBtn from '@/app/components/billing/upgrade-btn'
-import { NUM_INFINITE } from '@/app/components/billing/config'
-import { LanguagesSupported } from '@/i18n/language'
-import cn from '@/utils/classnames'
-import Tooltip from '@/app/components/base/tooltip'
-import { RiPencilLine } from '@remixicon/react'
-import { useGlobalPublicStore } from '@/context/global-public-context'
-dayjs.extend(relativeTime)
+import { toast } from '@/app/notifications'
+import { workspacePermissionKeysAtom } from '@/context/permission-state'
+import {
+  currentWorkspaceAtom,
+  currentWorkspaceIdAtom,
+  isCurrentWorkspaceOwnerAtom,
+} from '@/context/workspace-state'
+import { userProfileQueryOptions } from '@/features/account-profile/client'
+import { isContactsManagementEnabled } from '@/features/contacts/management/feature-flag'
+import { systemFeaturesQueryOptions } from '@/features/system-features/client'
+import { getAccessControlTemplateLanguage, LanguagesSupported } from '@/i18n/language'
+import { consoleQuery } from '@/service/console'
+import { useRequestErrorDescriber } from '@/service/use-request-error-message'
+import { getAdjacentFocusTargets } from '@/utils/get-adjacent-focus-targets'
+import { hasPermission } from '@/utils/permission'
+import { EditWorkspaceContent } from './edit-workspace-content'
+import { InviteModal } from './invite-modal'
+import { InvitedRow } from './invited-row'
+import { MemberDetailsContent } from './member-details-content'
+import { MemberRow } from './member-row'
+import { MembersHeaderCard } from './members-header-card'
+import { MembersPageSkeleton } from './members-page-skeleton'
 
-const MembersPage = () => {
-  const { t } = useTranslation()
-  const RoleMap = {
-    owner: t('common.members.owner'),
-    admin: t('common.members.admin'),
-    editor: t('common.members.editor'),
-    dataset_operator: t('common.members.datasetOperator'),
-    normal: t('common.members.normal'),
-  }
-  const { locale } = useContext(I18n)
+const revealRow = (row: HTMLTableRowElement | null) => row?.scrollIntoView({ block: 'nearest' })
 
-  const { userProfile, currentWorkspace, isCurrentWorkspaceOwner, isCurrentWorkspaceManager } = useAppContext()
-  const { data, mutate } = useSWR(
-    {
-      url: '/workspaces/current/members',
-      params: {},
-    },
-    fetchMembers,
+type MembersLanguage = ReturnType<typeof getAccessControlTemplateLanguage>
+
+const PAGE_SIZE = 50
+
+const membersQueryOptions = (language: MembersLanguage, page = 1) =>
+  consoleQuery.workspaces.current.members.get.queryOptions({
+    input: { query: { language, page, limit: PAGE_SIZE } },
+    staleTime: 0,
+  })
+
+const pendingInvitationsQueryOptions = (workspaceId: string) =>
+  consoleQuery.workspaces.byWorkspaceId.members.pendingInvitations.get.queryOptions({
+    input: { params: { workspace_id: workspaceId } },
+    staleTime: 0,
+  })
+
+const PendingInvitationsPrefetch = ({ workspaceId }: { workspaceId: string }) => {
+  usePrefetchQuery(pendingInvitationsQueryOptions(workspaceId))
+  return null
+}
+
+type MembersPageContentProps = {
+  language: MembersLanguage
+  canManageMembers: boolean
+}
+
+const MembersPageContent = ({ language, canManageMembers }: MembersPageContentProps) => {
+  const { t } = useTranslation([
+    'billing',
+    'common',
+    'workspaceMembers',
+    'accountSettings',
+    'permission',
+    'navigation',
+    'contacts',
+  ])
+  const describeRequestError = useRequestErrorDescriber()
+  const locale = useLocale()
+
+  const { data: userProfileEmail } = useSuspenseQuery({
+    ...userProfileQueryOptions(),
+    select: (data) => data.profile.email,
+  })
+  const currentWorkspace = useAtomValue(currentWorkspaceAtom)
+  const isCurrentWorkspaceOwner = useAtomValue(isCurrentWorkspaceOwnerAtom)
+  const [page, setPage] = useState(1)
+  const [isPaging, startTransition] = useTransition()
+  const { accounts, total, pendingTotal, features } = useSuspenseQueries({
+    queries: [membersQueryOptions(language, page), consoleQuery.features.get.queryOptions()],
+    combine: ([members, featureResult]) => ({
+      accounts: members.data.accounts,
+      total: members.data.total ?? members.data.accounts.length,
+      pendingTotal:
+        members.data.pending_total ??
+        members.data.accounts.filter((account) => account.status === 'pending').length,
+      features: {
+        plan: featureResult.data.billing.subscription.plan,
+        members: getCountQuota(featureResult.data.members),
+        is_allow_transfer_workspace: featureResult.data.is_allow_transfer_workspace,
+      },
+    }),
+  })
+  const invitationQueries: Array<ReturnType<typeof pendingInvitationsQueryOptions>> =
+    canManageMembers && currentWorkspace.id
+      ? [pendingInvitationsQueryOptions(currentWorkspace.id)]
+      : []
+  const invitations = useSuspenseQueries({
+    queries: invitationQueries,
+    combine: (results) => results.flatMap(({ data }) => data.invitations),
+  })
+  const { data: systemFeatures } = useSuspenseQuery(systemFeaturesQueryOptions())
+  const [invitedEmails, setInvitedEmails] = useState<ReadonlySet<string>>(() => new Set())
+  const workspaceNameInputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const [removeDialog] = useState(() =>
+    createAlertDialogHandle<{
+      member: AccountWithRoleResponse
+      adjacentFocusTargets: HTMLElement[]
+      fallbackFocus: { current: HTMLElement | null }
+    }>(),
   )
-  const { systemFeatures } = useGlobalPublicStore()
-  const [inviteModalVisible, setInviteModalVisible] = useState(false)
-  const [invitationResults, setInvitationResults] = useState<InvitationResult[]>([])
-  const [invitedModalVisible, setInvitedModalVisible] = useState(false)
-  const accounts = data?.accounts || []
-  const { plan, enableBilling } = useProviderContext()
-  const isNotUnlimitedMemberPlan = enableBilling && plan.type !== Plan.team && plan.type !== Plan.enterprise
-  const isMemberFull = enableBilling && isNotUnlimitedMemberPlan && accounts.length >= plan.total.teamMembers
-  const [editWorkspaceModalVisible, setEditWorkspaceModalVisible] = useState(false)
+  const removal = useMutation(
+    consoleQuery.workspaces.current.members.byMemberId.delete.mutationOptions({
+      meta: { errorToast: false },
+    }),
+  )
+  const joinedAccounts = accounts.filter((account) => account.status !== 'pending')
+
+  const memberLimit =
+    features.plan !== 'team' && features.members.limit !== 'unlimited'
+      ? features.members.limit
+      : null
+  const detailsActionsRef = useRef<DialogActions>(null)
+
+  const joinedTotal = total - pendingTotal
+  const invitedTotal = pendingTotal + invitations.length
+  const usedSeats = total + invitations.length
+  const totalPages = Math.max(1, Math.ceil(usedSeats / PAGE_SIZE))
+  if (page > totalPages) setPage(totalPages)
+  const firstInvitation = Math.max(0, (page - 1) * PAGE_SIZE - total)
+  const visibleInvitations = invitations.slice(
+    firstInvitation,
+    Math.max(0, page * PAGE_SIZE - total),
+  )
+  const invitees: Invitee[] = [
+    ...accounts
+      .filter((account) => account.status === 'pending')
+      .map((account) => ({
+        email: account.email,
+        role: account.roles?.[0]?.id ?? account.role,
+        roleName: account.roles?.[0]?.name ?? account.role,
+      })),
+    ...visibleInvitations.map((invitation) => ({
+      email: invitation.email,
+      role: invitation.role,
+      roleName: invitation.role,
+      expiresAt: invitation.expires_at,
+    })),
+  ]
+  const isMemberFull =
+    features.plan !== 'team' && isQuotaReached({ usage: usedSeats, limit: features.members.limit })
+  const [revokeDialog] = useState(() => createAlertDialogHandle<Invitee>())
+  const revocation = useMutation(
+    consoleQuery.workspaces.byWorkspaceId.members.pendingInvitations.revoke.post.mutationOptions({
+      meta: { errorToast: false },
+    }),
+  )
+  const isInvitationGone = (error: typeof revocation.error) =>
+    isDefinedError(error) && error.code === 'pending_invitation_not_found'
+  const revocationError =
+    revocation.isError && !isInvitationGone(revocation.error)
+      ? describeRequestError(
+          revocation.error,
+          t(($) => $['api.actionFailed'], { ns: 'common' }),
+        )
+      : null
+  const roleColumnLabel = systemFeatures.rbac_enabled
+    ? t(($) => $['members.roles'], { ns: 'workspaceMembers' })
+    : t(($) => $['members.role'], { ns: 'workspaceMembers' })
+
+  const roleUpdate = useMutation(
+    consoleQuery.workspaces.current.rbac.members.byMemberId.rbacRoles.put.mutationOptions({
+      meta: { errorToast: false },
+    }),
+  )
+
+  const canAssignRoles = (member: AccountWithRoleResponse) =>
+    canManageMembers && member.role !== 'owner' && member.email !== userProfileEmail
 
   return (
-    <>
-      <div className='flex flex-col'>
-        <div className='mb-4 flex items-center gap-3 rounded-xl border-l-[0.5px] border-t-[0.5px] border-divider-subtle bg-gradient-to-r from-background-gradient-bg-fill-chat-bg-2 to-background-gradient-bg-fill-chat-bg-1 p-3 pr-5'>
-          <div className='flex h-12 w-12 items-center justify-center rounded-xl bg-components-icon-bg-blue-solid text-[20px]'>
-            <span className='bg-gradient-to-r from-components-avatar-shape-fill-stop-0 to-components-avatar-shape-fill-stop-100 bg-clip-text font-semibold uppercase text-shadow-shadow-1 opacity-90'>{currentWorkspace?.name[0]?.toLocaleUpperCase()}</span>
-          </div>
-          <div className='grow'>
-            <div className='system-md-semibold flex items-center gap-1 text-text-secondary'>
-              <span>{currentWorkspace?.name}</span>
-              {isCurrentWorkspaceOwner && <span>
-                <Tooltip
-                  popupContent={t('common.account.editWorkspaceInfo')}
-                  needsDelay
-                >
-                  <div
-                    className='cursor-pointer rounded-md p-1 hover:bg-black/5'
-                    onClick={() => {
-                      setEditWorkspaceModalVisible(true)
-                    }}
-                  >
-                    <RiPencilLine className='h-4 w-4 text-text-tertiary' />
+    <Dialog<AccountWithRoleResponse>
+      actionsRef={detailsActionsRef}
+      onOpenChange={(open, details) => {
+        if (open) roleUpdate.reset()
+        else if (roleUpdate.isPending && details.reason !== 'imperative-action') details.cancel()
+      }}
+    >
+      {({ payload: member }) => (
+        <>
+          <div className="flex flex-col">
+            <MembersHeaderCard>
+              <div className="flex min-w-0 grow basis-48 items-center gap-3">
+                <WorkspaceAvatar name={currentWorkspace.name} size="2xl" className="shrink-0" />
+                <div className="min-w-0 grow">
+                  <div className="flex items-center gap-1 system-md-semibold text-text-secondary">
+                    <span className="min-w-0 wrap-anywhere">{currentWorkspace?.name}</span>
+                    {isCurrentWorkspaceOwner && (
+                      <span className="shrink-0">
+                        <Dialog>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <DialogTrigger
+                                  render={
+                                    <IconButton
+                                      aria-label={t(($) => $['account.editWorkspaceInfo'], {
+                                        ns: 'accountSettings',
+                                      })}
+                                    >
+                                      <span
+                                        aria-hidden
+                                        className="i-ri-pencil-line size-4 text-text-tertiary"
+                                      />
+                                    </IconButton>
+                                  }
+                                />
+                              }
+                            />
+                            <TooltipContent>
+                              {t(($) => $['account.editWorkspaceInfo'], { ns: 'accountSettings' })}
+                            </TooltipContent>
+                          </Tooltip>
+                          <DialogContent
+                            initialFocus={workspaceNameInputRef}
+                            backdropProps={{ forceRender: true }}
+                          >
+                            <EditWorkspaceContent inputRef={workspaceNameInputRef} />
+                          </DialogContent>
+                        </Dialog>
+                      </span>
+                    )}
                   </div>
-                </Tooltip>
-              </span>}
-            </div>
-            <div className='system-xs-medium mt-1 text-text-tertiary'>
-              {enableBilling && isNotUnlimitedMemberPlan
-                ? (
-                  <div className='flex space-x-1'>
-                    <div>{t('billing.plansCommon.member')}{locale !== LanguagesSupported[1] && accounts.length > 1 && 's'}</div>
-                    <div className=''>{accounts.length}</div>
-                    <div>/</div>
-                    <div>{plan.total.teamMembers === NUM_INFINITE ? t('billing.plansCommon.unlimited') : plan.total.teamMembers}</div>
-                  </div>
-                )
-                : (
-                  <div className='flex space-x-1'>
-                    <div>{accounts.length}</div>
-                    <div>{t('billing.plansCommon.memberAfter')}{locale !== LanguagesSupported[1] && accounts.length > 1 && 's'}</div>
-                  </div>
-                )}
-            </div>
-
-          </div>
-          {isMemberFull && (
-            <UpgradeBtn className='mr-2' loc='member-invite' />
-          )}
-          <Button variant='primary' className={cn('shrink-0')} disabled={!isCurrentWorkspaceManager || isMemberFull} onClick={() => setInviteModalVisible(true)}>
-            <RiUserAddLine className='mr-1 h-4 w-4' />
-            {t('common.members.invite')}
-          </Button>
-        </div>
-        <div className='overflow-visible lg:overflow-visible'>
-          <div className='flex min-w-[480px] items-center border-b border-divider-regular py-[7px]'>
-            <div className='system-xs-medium-uppercase grow px-3 text-text-tertiary'>{t('common.members.name')}</div>
-            <div className='system-xs-medium-uppercase w-[104px] shrink-0 text-text-tertiary'>{t('common.members.lastActive')}</div>
-            <div className='system-xs-medium-uppercase w-[96px] shrink-0 px-3 text-text-tertiary'>{t('common.members.role')}</div>
-          </div>
-          <div className='relative min-w-[480px]'>
-            {
-              accounts.map(account => (
-                <div key={account.id} className='flex border-b border-divider-subtle'>
-                  <div className='flex grow items-center px-3 py-2'>
-                    <Avatar avatar={account.avatar_url} size={24} className='mr-2' name={account.name} />
-                    <div className=''>
-                      <div className='system-sm-medium text-text-secondary'>
-                        {account.name}
-                        {account.status === 'pending' && <span className='system-xs-medium ml-1 text-text-warning'>{t('common.members.pending')}</span>}
-                        {userProfile.email === account.email && <span className='system-xs-regular text-text-tertiary'>{t('common.members.you')}</span>}
+                  <div className="mt-1 system-xs-medium text-text-tertiary">
+                    {memberLimit !== null ? (
+                      <div className="flex flex-wrap gap-x-1">
+                        <div>
+                          {t(($) => $['plansCommon.member'], { ns: 'billing' })}
+                          {locale !== LanguagesSupported[1] && usedSeats > 1 && 's'}
+                        </div>
+                        <div className="flex gap-x-1">
+                          <span>{usedSeats}</span>
+                          <span>/</span>
+                          <span>{memberLimit}</span>
+                        </div>
+                        {invitedTotal > 0 && (
+                          <div>
+                            ·{' '}
+                            {t(($) => $['members.seatsIncludingInvited'], {
+                              ns: 'workspaceMembers',
+                              count: invitedTotal,
+                            })}
+                          </div>
+                        )}
                       </div>
-                      <div className='system-xs-regular text-text-tertiary'>{account.email}</div>
-                    </div>
-                  </div>
-                  <div className='system-sm-regular flex w-[104px] shrink-0 items-center py-2 text-text-secondary'>{dayjs(Number((account.last_active_at || account.created_at)) * 1000).locale(locale === 'zh-Hans' ? 'zh-cn' : 'en').fromNow()}</div>
-                  <div className='flex w-[96px] shrink-0 items-center'>
-                    {
-                      isCurrentWorkspaceOwner && account.role !== 'owner'
-                        ? <Operation member={account} operatorRole={currentWorkspace.role} onOperate={mutate} />
-                        : <div className='system-sm-regular px-3 text-text-secondary'>{RoleMap[account.role] || RoleMap.normal}</div>
-                    }
+                    ) : (
+                      <div className="flex gap-x-1">
+                        <div className="shrink-0">{joinedTotal}</div>
+                        <div>
+                          {t(($) => $['plansCommon.memberAfter'], { ns: 'billing' })}
+                          {locale !== LanguagesSupported[1] && joinedTotal > 1 && 's'}
+                        </div>
+                        {invitedTotal > 0 && (
+                          <div>
+                            ·{' '}
+                            {t(($) => $['members.invitedCount'], {
+                              ns: 'workspaceMembers',
+                              count: invitedTotal,
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
-              ))
-            }
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                {isMemberFull && <UpgradeBtn className="shrink-0" loc="member-invite" />}
+                {canManageMembers && (
+                  <div className="shrink-0">
+                    <InviteModal onSend={(emails) => setInvitedEmails(new Set(emails))} />
+                  </div>
+                )}
+              </div>
+            </MembersHeaderCard>
+            <div
+              ref={listRef}
+              tabIndex={-1}
+              role="region"
+              aria-label={t(($) => $['settings.members'], { ns: 'navigation' })}
+              className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-state-accent-solid"
+            >
+              <table className="w-full min-w-150 table-fixed">
+                <colgroup>
+                  <col className="w-65" />
+                  <col className="w-30" />
+                  <col />
+                  {canManageMembers && <col className="w-12" />}
+                </colgroup>
+                <thead>
+                  <tr className="border-b border-divider-regular">
+                    <th className="px-3 py-1.75 system-xs-medium-uppercase text-text-tertiary">
+                      {t(($) => $['members.name'], { ns: 'workspaceMembers' })}
+                    </th>
+                    <th className="py-1.75 system-xs-medium-uppercase text-text-tertiary">
+                      {t(($) => $['members.lastActive'], { ns: 'workspaceMembers' })}
+                    </th>
+                    <th className="px-3 py-1.75 system-xs-medium-uppercase text-text-tertiary">
+                      {roleColumnLabel}
+                    </th>
+                    {canManageMembers && <td />}
+                  </tr>
+                </thead>
+                <tbody
+                  aria-busy={isPaging || undefined}
+                  className={cn(isPaging && 'opacity-60 transition-opacity')}
+                >
+                  {joinedAccounts.map((account) => (
+                    <MemberRow
+                      key={account.id}
+                      ref={invitedEmails.has(account.email.toLowerCase()) ? revealRow : undefined}
+                      member={account}
+                      onRemove={(row) => {
+                        const adjacentFocusTargets = getAdjacentFocusTargets(row, (sibling) =>
+                          sibling.querySelector<HTMLButtonElement>(
+                            'button[aria-haspopup="dialog"]',
+                          ),
+                        )
+                        removeDialog.openWithPayload({
+                          member: account,
+                          adjacentFocusTargets,
+                          fallbackFocus: { current: null },
+                        })
+                      }}
+                      isCurrentUser={userProfileEmail === account.email}
+                      canManage={canManageMembers}
+                      canTransferOwnership={
+                        isCurrentWorkspaceOwner && features.is_allow_transfer_workspace
+                      }
+                      allowMultipleRoles={systemFeatures.rbac_enabled}
+                    />
+                  ))}
+                  {invitees.map((invitee) => (
+                    <InvitedRow
+                      key={invitee.email}
+                      ref={invitedEmails.has(invitee.email.toLowerCase()) ? revealRow : undefined}
+                      invitee={invitee}
+                      canManage={canManageMembers}
+                      onRevoke={() => {
+                        revocation.reset()
+                        revokeDialog.openWithPayload(invitee)
+                      }}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {totalPages > 1 && (
+              <Pagination
+                page={page}
+                totalPages={totalPages}
+                onPageChange={(next) => startTransition(() => setPage(next))}
+              >
+                <PaginationContent>
+                  <PaginationNavigation>
+                    <PaginationPrevious />
+                    <PaginationPageJump />
+                    <PaginationNext />
+                  </PaginationNavigation>
+                  <PaginationPageList />
+                </PaginationContent>
+              </Pagination>
+            )}
           </div>
-        </div>
-      </div>
-      {
-        inviteModalVisible && (
-          <InviteModal
-            isEmailSetup={systemFeatures.is_email_setup}
-            onCancel={() => setInviteModalVisible(false)}
-            onSend={(invitationResults) => {
-              setInvitedModalVisible(true)
-              setInvitationResults(invitationResults)
-              mutate()
+          <AlertDialog
+            handle={revokeDialog}
+            onOpenChange={(open, details) => {
+              if (!open && revocation.isPending && details.reason !== 'imperative-action')
+                details.cancel()
             }}
-          />
-        )
-      }
-      {
-        invitedModalVisible && (
-          <InvitedModal
-            invitationResults={invitationResults}
-            onCancel={() => setInvitedModalVisible(false)}
-          />
-        )
-      }
-      {
-        editWorkspaceModalVisible && (
-          <EditWorkspaceModal
-            onCancel={() => setEditWorkspaceModalVisible(false)}
-          />
-        )
-      }
-    </>
+          >
+            {({ payload: invitee }) => (
+              <AlertDialogContent
+                backdropProps={{ forceRender: true }}
+                finalFocus={() => {
+                  if (!revocation.isSuccess) return true
+                  listRef.current?.focus({ preventScroll: true })
+                  return false
+                }}
+              >
+                <AlertDialogHeader>
+                  <AlertDialogTitle>
+                    {t(($) => $['members.revokeInvitationTitle'], {
+                      ns: 'workspaceMembers',
+                      email: invitee?.email ?? '',
+                    })}
+                  </AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {t(($) => $['members.revokeInvitationDescription'], {
+                      ns: 'workspaceMembers',
+                    })}
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                {revocationError && (
+                  <AlertDialogBody>
+                    <p role="alert" className="text-text-destructive">
+                      {revocationError}
+                    </p>
+                  </AlertDialogBody>
+                )}
+                <AlertDialogFooter>
+                  <AlertDialogCancelButton disabled={revocation.isPending}>
+                    {t(($) => $['operation.cancel'], { ns: 'common' })}
+                  </AlertDialogCancelButton>
+                  <AlertDialogConfirmButton
+                    loading={revocation.isPending}
+                    onClick={() => {
+                      if (!invitee || revocation.isPending) return
+                      revocation.mutate(
+                        {
+                          params: { workspace_id: currentWorkspace.id },
+                          body: { email: invitee.email },
+                        },
+                        {
+                          onSuccess: () => revokeDialog.close(),
+                          onError: (error) => {
+                            if (!isInvitationGone(error)) return
+                            revokeDialog.close()
+                            toast.warning(
+                              t(($) => $['members.invitationNoLongerPending'], {
+                                ns: 'workspaceMembers',
+                                email: invitee.email,
+                              }),
+                            )
+                          },
+                        },
+                      )
+                    }}
+                  >
+                    {t(($) => $['members.revokeInvitation'], { ns: 'workspaceMembers' })}
+                  </AlertDialogConfirmButton>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            )}
+          </AlertDialog>
+          <AlertDialog
+            handle={removeDialog}
+            onOpenChange={(open, details) => {
+              if (!open && removal.isPending && details.reason !== 'imperative-action')
+                details.cancel()
+            }}
+            onOpenChangeComplete={(open) => {
+              if (!open) {
+                removal.reset()
+              }
+            }}
+          >
+            {({ payload }) => {
+              const showContactsRemovalDesign = Boolean(
+                payload && isContactsManagementEnabled() && payload.member.status !== 'pending',
+              )
+              const memberName = payload?.member.name || payload?.member.email || ''
+              return (
+                <AlertDialogContent
+                  backdropProps={{ forceRender: true }}
+                  className={showContactsRemovalDesign ? 'w-110' : undefined}
+                  finalFocus={() => {
+                    const fallback = payload?.fallbackFocus.current
+                    if (!fallback) return true
+                    const target =
+                      payload.adjacentFocusTargets.find((element) => element.isConnected) ??
+                      fallback
+                    target.focus({ preventScroll: true })
+                    return false
+                  }}
+                >
+                  <>
+                    {showContactsRemovalDesign && payload ? (
+                      <>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>
+                            {t(
+                              ($) =>
+                                $[
+                                  currentWorkspace.name
+                                    ? 'memberRemoval.workspaceTitle'
+                                    : 'memberRemoval.title'
+                                ],
+                              {
+                                ns: 'contacts',
+                                memberName,
+                                workspaceName: currentWorkspace.name,
+                              },
+                            )}
+                          </AlertDialogTitle>
+                        </AlertDialogHeader>
+                        <AlertDialogBody className="flex flex-col gap-2">
+                          <div className="flex items-center gap-2.5 rounded-xl bg-background-section-burn py-2 ps-3 pe-2">
+                            <Avatar size="md">
+                              <AvatarImage src={payload.member.avatar_url || undefined} alt="" />
+                              <AvatarFallback aria-hidden>
+                                {memberName[0]?.toLocaleUpperCase()}
+                              </AvatarFallback>
+                            </Avatar>
+                            <div className="min-w-0 py-0.5">
+                              <div className="system-md-medium wrap-break-word text-text-secondary">
+                                {memberName}
+                              </div>
+                              <div className="system-xs-regular wrap-anywhere text-text-tertiary">
+                                {payload.member.email}
+                              </div>
+                            </div>
+                          </div>
+                          <AlertDialogDescription render={<div />}>
+                            <p>
+                              {t(($) => $['memberRemoval.accessImpact'], {
+                                ns: 'contacts',
+                                memberName,
+                              })}
+                            </p>
+                            <p>{t(($) => $['memberRemoval.contentImpact'], { ns: 'contacts' })}</p>
+                          </AlertDialogDescription>
+                          {removal.isError && (
+                            <p role="alert" className="text-text-destructive">
+                              {describeRequestError(
+                                removal.error,
+                                t(($) => $['api.actionFailed'], { ns: 'common' }),
+                              )}
+                            </p>
+                          )}
+                        </AlertDialogBody>
+                      </>
+                    ) : (
+                      <>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>
+                            {t(($) => $['members.removeFromTeamConfirmTitle'], {
+                              ns: 'workspaceMembers',
+                              memberName: payload?.member.name || payload?.member.email || '',
+                            })}
+                          </AlertDialogTitle>
+                          <AlertDialogDescription>
+                            {t(($) => $['members.removeFromTeamConfirmDescription'], {
+                              ns: 'workspaceMembers',
+                            })}
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        {removal.isError && (
+                          <AlertDialogBody>
+                            <p role="alert" className="text-text-destructive">
+                              {describeRequestError(
+                                removal.error,
+                                t(($) => $['api.actionFailed'], { ns: 'common' }),
+                              )}
+                            </p>
+                          </AlertDialogBody>
+                        )}
+                      </>
+                    )}
+                    <AlertDialogFooter>
+                      <AlertDialogCancelButton disabled={removal.isPending}>
+                        {t(($) => $['operation.cancel'], { ns: 'common' })}
+                      </AlertDialogCancelButton>
+                      <AlertDialogConfirmButton
+                        loading={removal.isPending}
+                        onClick={() => {
+                          if (!payload || removal.isPending) return
+                          removal.mutate(
+                            { params: { member_id: payload.member.id } },
+                            {
+                              onSuccess: () => {
+                                payload.fallbackFocus.current = listRef.current
+                                removeDialog.close()
+                              },
+                            },
+                          )
+                        }}
+                      >
+                        {showContactsRemovalDesign
+                          ? t(($) => $['memberRemoval.remove'], { ns: 'contacts' })
+                          : t(($) => $['operation.confirm'], { ns: 'common' })}
+                      </AlertDialogConfirmButton>
+                    </AlertDialogFooter>
+                  </>
+                </AlertDialogContent>
+              )
+            }}
+          </AlertDialog>
+          <DialogContent className="w-110" backdropProps={{ forceRender: true }}>
+            {member && (
+              <form
+                className="contents"
+                key={member.id}
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  if (!canAssignRoles(member) || roleUpdate.isPending) return
+                  const roleIds = new FormData(event.currentTarget).getAll('roleId').map(String)
+                  roleUpdate.mutate(
+                    { params: { member_id: member.id }, body: { role_ids: roleIds } },
+                    { onSuccess: () => detailsActionsRef.current?.close() },
+                  )
+                }}
+              >
+                <Fieldset className="contents" disabled={roleUpdate.isPending}>
+                  <MemberDetailsContent
+                    member={member}
+                    canAssignRoles={canAssignRoles(member)}
+                    saving={roleUpdate.isPending}
+                    allowMultipleRoles={systemFeatures.rbac_enabled}
+                  />
+                </Fieldset>
+                {roleUpdate.isError && (
+                  <p role="alert">
+                    {describeRequestError(
+                      roleUpdate.error,
+                      t(($) => $['api.actionFailed'], { ns: 'common' }),
+                    )}
+                  </p>
+                )}
+              </form>
+            )}
+          </DialogContent>
+        </>
+      )}
+    </Dialog>
   )
 }
 
-export default MembersPage
+export function MembersPage() {
+  const language = getAccessControlTemplateLanguage(useLocale())
+  const workspaceId = useAtomValue(currentWorkspaceIdAtom)
+  const canManageMembers = hasPermission(
+    useAtomValue(workspacePermissionKeysAtom),
+    'workspace.member.manage',
+  )
+  usePrefetchQuery(membersQueryOptions(language))
+  usePrefetchQuery(consoleQuery.features.get.queryOptions())
+
+  return (
+    <>
+      {canManageMembers && workspaceId && <PendingInvitationsPrefetch workspaceId={workspaceId} />}
+      <Suspense fallback={<MembersPageSkeleton />}>
+        <MembersPageContent language={language} canManageMembers={canManageMembers} />
+      </Suspense>
+    </>
+  )
+}

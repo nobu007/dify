@@ -1,120 +1,202 @@
 'use client'
 
-import type { Area } from 'react-easy-crop'
-import React, { useCallback, useState } from 'react'
-import { useTranslation } from 'react-i18next'
-import { useContext } from 'use-context-selector'
-import { RiPencilLine } from '@remixicon/react'
-import { updateUserProfile } from '@/service/common'
-import { ToastContext } from '@/app/components/base/toast'
-import ImageInput, { type OnImageInput } from '@/app/components/base/app-icon-picker/ImageInput'
-import Modal from '@/app/components/base/modal'
-import Divider from '@/app/components/base/divider'
-import Button from '@/app/components/base/button'
-import Avatar, { type AvatarProps } from '@/app/components/base/avatar'
-import { useLocalFileUploader } from '@/app/components/base/image-uploader/hooks'
+import type { AvatarProps } from '@langgenius/dify-ui/avatar'
+import type { ImageIconInputValue } from '@/app/components/base/icon-picker/image-input'
 import type { ImageFile } from '@/types/app'
-import getCroppedImg from '@/app/components/base/app-icon-picker/utils'
+import { Avatar, AvatarFallback, AvatarImage } from '@langgenius/dify-ui/avatar'
+import { Button } from '@langgenius/dify-ui/button'
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@langgenius/dify-ui/dialog'
+import { Separator } from '@langgenius/dify-ui/separator'
+import { useMutation } from '@tanstack/react-query'
+import { useCallback, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { ImageIconInput } from '@/app/components/base/icon-picker/image-input'
+import { useLocalFileUploader } from '@/app/components/base/image-uploader/hooks'
+import { toast } from '@/app/notifications'
 import { DISABLE_UPLOAD_IMAGE_AS_ICON } from '@/config'
+import { consoleQuery } from '@/service/console'
+import { getAvatarInitial } from '@/utils/avatar'
+import { createAvatarImageFile, createCroppedAvatarImage } from './avatar-image'
 
-type InputImageInfo = { file: File } | { tempUrl: string; croppedAreaPixels: Area; fileName: string }
-type AvatarWithEditProps = AvatarProps & { onSave?: () => void }
+type AvatarWithEditProps = {
+  avatar: string | null
+  name: string
+  size?: AvatarProps['size']
+}
 
-const AvatarWithEdit = ({ onSave, ...props }: AvatarWithEditProps) => {
-  const { t } = useTranslation()
-  const { notify } = useContext(ToastContext)
+const AvatarWithEdit = ({ avatar, name, size }: AvatarWithEditProps) => {
+  const { t } = useTranslation(['app', 'common'])
+  const { mutateAsync: updateProfile } = useMutation(
+    consoleQuery.account.profile.patch.mutationOptions({
+      meta: { errorToast: false },
+    }),
+  )
 
-  const [inputImageInfo, setInputImageInfo] = useState<InputImageInfo>()
+  const [inputImageInfo, setInputImageInfo] = useState<ImageIconInputValue | null>(null)
   const [isShowAvatarPicker, setIsShowAvatarPicker] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [isShowDeleteConfirm, setIsShowDeleteConfirm] = useState(false)
 
-  const handleImageInput: OnImageInput = useCallback(async (isCropped: boolean, fileOrTempUrl: string | File, croppedAreaPixels?: Area, fileName?: string) => {
-    setInputImageInfo(
-      isCropped
-        ? { tempUrl: fileOrTempUrl as string, croppedAreaPixels: croppedAreaPixels!, fileName: fileName! }
-        : { file: fileOrTempUrl as File },
-    )
-  }, [setInputImageInfo])
+  const canDeleteAvatar = !!avatar
 
-  const handleSaveAvatar = useCallback(async (uploadedFileId: string) => {
+  const handleSaveAvatar = useCallback(
+    async (uploadedFileId: string) => {
+      try {
+        await updateProfile({ body: { avatar: uploadedFileId } })
+        setIsShowAvatarPicker(false)
+      } catch (e) {
+        toast.error((e as Error).message)
+      }
+    },
+    [updateProfile],
+  )
+
+  const handleDeleteAvatar = useCallback(async () => {
     try {
-      await updateUserProfile({ url: 'account/avatar', body: { avatar: uploadedFileId } })
-      notify({ type: 'success', message: t('common.actionMsg.modifiedSuccessfully') })
-      setIsShowAvatarPicker(false)
-      onSave?.()
+      await updateProfile({ body: { avatar: '' } })
+      setIsShowDeleteConfirm(false)
+    } catch (e) {
+      toast.error((e as Error).message)
     }
-    catch (e) {
-      notify({ type: 'error', message: (e as Error).message })
-    }
-  }, [notify, onSave, t])
+  }, [updateProfile])
+
+  const handleDeleteAvatarClick = useCallback(() => {
+    setIsShowAvatarPicker(false)
+    setIsShowDeleteConfirm(true)
+  }, [])
 
   const { handleLocalFileUpload } = useLocalFileUploader({
     limit: 3,
     disabled: false,
     onUpload: (imageFile: ImageFile) => {
-      if (imageFile.progress === 100) {
+      if (imageFile.progress === 100 && imageFile.fileId) {
         setUploading(false)
-        setInputImageInfo(undefined)
+        setInputImageInfo(null)
         handleSaveAvatar(imageFile.fileId)
       }
 
       // Error
-      if (imageFile.progress === -1)
-        setUploading(false)
+      if (imageFile.progress === -1) setUploading(false)
     },
   })
 
   const handleSelect = useCallback(async () => {
-    if (!inputImageInfo)
-      return
+    if (!inputImageInfo) return
     setUploading(true)
     if ('file' in inputImageInfo) {
       handleLocalFileUpload(inputImageInfo.file)
       return
     }
-    const blob = await getCroppedImg(inputImageInfo.tempUrl, inputImageInfo.croppedAreaPixels, inputImageInfo.fileName)
-    const file = new File([blob], inputImageInfo.fileName, { type: blob.type })
+    const blob = await createCroppedAvatarImage(
+      inputImageInfo.url,
+      inputImageInfo.area,
+      inputImageInfo.fileName,
+    )
+    const file = createAvatarImageFile(blob, inputImageInfo.fileName)
     handleLocalFileUpload(file)
   }, [handleLocalFileUpload, inputImageInfo])
 
-  if (DISABLE_UPLOAD_IMAGE_AS_ICON)
-    return <Avatar {...props} />
+  if (DISABLE_UPLOAD_IMAGE_AS_ICON) {
+    return (
+      <Avatar size={size} aria-hidden="true">
+        <AvatarFallback>{getAvatarInitial(name)}</AvatarFallback>
+        <AvatarImage src={avatar || undefined} alt="" />
+      </Avatar>
+    )
+  }
 
   return (
     <>
       <div>
-        <div className="group relative">
-          <Avatar {...props} />
-          <div
-            onClick={() => { setIsShowAvatarPicker(true) }}
-            className="absolute inset-0 flex cursor-pointer items-center justify-center rounded-full bg-black bg-opacity-50 opacity-0 transition-opacity group-hover:opacity-100"
-          >
-            <span className="text-xs text-white">
-              <RiPencilLine />
-            </span>
-          </div>
-        </div>
+        <button
+          type="button"
+          aria-label={t(($) => $['avatar.editAction'], { ns: 'common' })}
+          className="group relative inline-flex overflow-hidden rounded-full border-none bg-transparent p-0 outline-hidden hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-components-input-border-hover focus-visible:outline-solid active:opacity-80"
+          onClick={() => {
+            setInputImageInfo(null)
+            setIsShowAvatarPicker(true)
+          }}
+        >
+          <Avatar size={size} aria-hidden="true">
+            <AvatarFallback>{getAvatarInitial(name)}</AvatarFallback>
+            <AvatarImage src={avatar || undefined} alt="" />
+          </Avatar>
+          <span className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-full bg-black/50 text-white opacity-0 group-hover:opacity-100 motion-safe:transition-opacity">
+            <span aria-hidden="true" className="i-ri-pencil-line size-5" />
+          </span>
+        </button>
       </div>
 
-      <Modal
-        closable
-        className="!w-[362px] !p-0"
-        isShow={isShowAvatarPicker}
-        onClose={() => setIsShowAvatarPicker(false)}
+      <Dialog
+        open={isShowAvatarPicker}
+        onOpenChange={(open) => !open && setIsShowAvatarPicker(false)}
       >
-        <ImageInput onImageInput={handleImageInput} cropShape='round' />
-        <Divider className='m-0' />
+        <DialogContent className="w-90.5">
+          <DialogTitle className="sr-only">
+            {t(($) => $['avatar.editAction'], { ns: 'common' })}
+          </DialogTitle>
+          <ImageIconInput onChange={setInputImageInfo} cropShape="round" />
+          <Separator decorative className="m-0 h-[0.5px]" />
 
-        <div className='flex w-full items-center justify-center gap-2 p-3'>
-          <Button className='w-full' onClick={() => setIsShowAvatarPicker(false)}>
-            {t('app.iconPicker.cancel')}
-          </Button>
+          <div className="flex w-full items-center justify-center gap-2 p-3">
+            {canDeleteAvatar && (
+              <Button tone="destructive" className="shrink-0" onClick={handleDeleteAvatarClick}>
+                {t(($) => $['operation.delete'], { ns: 'common' })}
+              </Button>
+            )}
+            <Button className="min-w-0 flex-1" onClick={() => setIsShowAvatarPicker(false)}>
+              {t(($) => $['iconPicker.cancel'], { ns: 'app' })}
+            </Button>
 
-          <Button variant="primary" className='w-full' disabled={uploading || !inputImageInfo} loading={uploading} onClick={handleSelect}>
-            {t('app.iconPicker.ok')}
-          </Button>
-        </div>
-      </Modal>
+            <Button
+              variant="primary"
+              className="min-w-0 flex-1"
+              disabled={!inputImageInfo}
+              loading={uploading}
+              onClick={handleSelect}
+            >
+              {t(($) => $['iconPicker.ok'], { ns: 'app' })}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={isShowDeleteConfirm}
+        onOpenChange={(open) => !open && setIsShowDeleteConfirm(false)}
+      >
+        <DialogContent className="w-90.5">
+          <DialogHeader>
+            <DialogTitle>{t(($) => $['avatar.deleteTitle'], { ns: 'common' })}</DialogTitle>
+          </DialogHeader>
+          <DialogBody>
+            <p className="text-text-secondary">
+              {t(($) => $['avatar.deleteDescription'], { ns: 'common' })}
+            </p>
+          </DialogBody>
+          <DialogFooter>
+            <Button className="w-full" onClick={() => setIsShowDeleteConfirm(false)}>
+              {t(($) => $['operation.cancel'], { ns: 'common' })}
+            </Button>
+
+            <Button
+              variant="primary"
+              tone="destructive"
+              className="w-full"
+              onClick={handleDeleteAvatar}
+            >
+              {t(($) => $['operation.delete'], { ns: 'common' })}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   )
 }

@@ -1,51 +1,52 @@
 'use client'
-import type { FC } from 'react'
-import React from 'react'
-import type { Plugin } from '../../../types'
+import type { CheckboxProps } from '@langgenius/dify-ui/checkbox'
+import type { Plugin, VersionProps } from '../../../types'
+import { Checkbox } from '@langgenius/dify-ui/checkbox'
+import { memo } from 'react'
 import Card from '../../../card'
-import Checkbox from '@/app/components/base/checkbox'
 import useGetIcon from '../../base/use-get-icon'
-import { MARKETPLACE_API_PREFIX } from '@/config'
 import Version from '../../base/version'
-import type { VersionProps } from '../../../types'
+import usePluginInstallLimit from '../../hooks/use-install-plugin-limit'
+import { getMarketplaceReleaseIcons } from '../../utils'
 
 type Props = {
-  checked: boolean
-  onCheckedChange: (plugin: Plugin) => void
+  value: NonNullable<CheckboxProps['value']>
   payload: Plugin
   isFromMarketPlace?: boolean
   versionInfo: VersionProps
 }
 
-const LoadedItem: FC<Props> = ({
-  checked,
-  onCheckedChange,
+const LoadedItem = ({
+  value,
   payload,
   isFromMarketPlace,
   versionInfo: particleVersionInfo,
-}) => {
+}: Props) => {
   const { getIconUrl } = useGetIcon()
+  const icons = isFromMarketPlace
+    ? getMarketplaceReleaseIcons(payload)
+    : { icon: getIconUrl(payload.icon), icon_dark: payload.icon_dark }
   const versionInfo = {
     ...particleVersionInfo,
     toInstallVersion: payload.version,
   }
+  const { canInstall } = usePluginInstallLimit(payload)
   return (
-    <div className='flex items-center space-x-2'>
+    <div className="flex items-center space-x-2">
       <Checkbox
-        className='shrink-0'
-        checked={checked}
-        onCheck={() => onCheckedChange(payload)}
+        value={value}
+        disabled={!canInstall}
+        className="shrink-0"
+        aria-label={payload.name}
       />
       <Card
-        className='grow'
-        payload={{
-          ...payload,
-          icon: isFromMarketPlace ? `${MARKETPLACE_API_PREFIX}/plugins/${payload.org}/${payload.name}/icon` : getIconUrl(payload.icon),
-        }}
+        className="grow"
+        payload={{ ...payload, ...icons }}
         titleLeft={payload.version ? <Version {...versionInfo} /> : null}
+        limitedInstall={!canInstall}
       />
     </div>
   )
 }
 
-export default React.memo(LoadedItem)
+export default memo(LoadedItem)

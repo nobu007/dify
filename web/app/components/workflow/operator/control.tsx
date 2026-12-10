@@ -1,101 +1,163 @@
 import type { MouseEvent } from 'react'
-import {
-  memo,
-} from 'react'
+import { cn } from '@langgenius/dify-ui/cn'
+import { DialogTrigger } from '@langgenius/dify-ui/dialog'
+import { IconButton } from '@langgenius/dify-ui/icon-button'
+import { Separator } from '@langgenius/dify-ui/separator'
+import { Toggle } from '@langgenius/dify-ui/toggle'
+import { useAtomValue, useSetAtom } from 'jotai'
+import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  RiCursorLine,
-  RiFunctionAddLine,
-  RiHand,
-  RiStickyNoteAddLine,
-} from '@remixicon/react'
-import {
-  useNodesReadOnly,
-  useWorkflowMoveMode,
-  useWorkflowOrganize,
-} from '../hooks'
-import {
-  ControlMode,
-} from '../types'
-import { useStore } from '../store'
-import Divider from '../../base/divider'
+  collaborationUpgradeDialogAtom,
+  collaborationUpgradeOpenedAtom,
+} from '../collaboration/upgrade-state'
+import { useNodesReadOnly } from '../hooks/use-workflow'
+import { useWorkflowOrganize } from '../hooks/use-workflow-organize'
+import { useWorkflowMoveMode } from '../hooks/use-workflow-panel-interactions'
+import { useStore } from '../store/workflow'
+import { ControlMode } from '../types'
 import AddBlock from './add-block'
-import TipPopup from './tip-popup'
-import ExportImage from './export-image'
+import { ExportImage } from './export-image'
 import { useOperator } from './hooks'
-import cn from '@/utils/classnames'
+import TipPopup from './tip-popup'
+import { toolbarClassName, toolbarModeToggleClassName } from './toolbar-styles'
 
 const Control = () => {
-  const { t } = useTranslation()
-  const controlMode = useStore(s => s.controlMode)
-  const { handleModePointer, handleModeHand } = useWorkflowMoveMode()
+  const { t } = useTranslation(['workflow', 'billing'])
+  const upgradeDialog = useAtomValue(collaborationUpgradeDialogAtom)
+  const upgradeOpened = useSetAtom(collaborationUpgradeOpenedAtom)
+  const controlMode = useStore((s) => s.controlMode)
+  const {
+    handleModePointer,
+    handleModeHand,
+    handleModeComment,
+    isCommentModeAvailable,
+    canUseCommentMode,
+    moveModeReadOnly,
+  } = useWorkflowMoveMode()
   const { handleLayout } = useWorkflowOrganize()
   const { handleAddNote } = useOperator()
-  const {
-    nodesReadOnly,
-    getNodesReadOnly,
-  } = useNodesReadOnly()
+  const { nodesReadOnly, getNodesReadOnly } = useNodesReadOnly()
+  const commentModeLabel = t(($) => $['common.commentMode'], { ns: 'workflow' })
+  const upgradeLabel = t(($) => $['upgrade.workflowCollaboration.title'], { ns: 'billing' })
 
-  const addNote = (e: MouseEvent<HTMLDivElement>) => {
-    if (getNodesReadOnly())
-      return
+  const addNote = (e: MouseEvent<HTMLButtonElement>) => {
+    if (getNodesReadOnly()) return
 
     e.stopPropagation()
     handleAddNote()
   }
 
   return (
-    <div className='flex items-center rounded-lg border-[0.5px] border-components-actionbar-border bg-components-actionbar-bg p-0.5 text-text-tertiary shadow-lg'>
+    <div className={cn('pointer-events-auto', toolbarClassName)}>
       <AddBlock />
-      <TipPopup title={t('workflow.nodes.note.addNote')}>
-        <div
-          className={cn(
-            'ml-[1px] flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg hover:bg-state-base-hover hover:text-text-secondary',
-            `${nodesReadOnly && 'cursor-not-allowed text-text-disabled hover:bg-transparent hover:text-text-disabled'}`,
-          )}
+      <TipPopup title={t(($) => $['nodes.note.addNote'], { ns: 'workflow' })}>
+        <IconButton
+          size="lg"
+          aria-label={t(($) => $['nodes.note.addNote'], { ns: 'workflow' })}
+          disabled={nodesReadOnly}
+          focusableWhenDisabled
+          className="ms-px rounded-md"
           onClick={addNote}
         >
-          <RiStickyNoteAddLine className='h-4 w-4' />
-        </div>
+          <span aria-hidden className="i-ri-sticky-note-add-line size-4" />
+        </IconButton>
       </TipPopup>
-      <Divider type='vertical' className='mx-0.5 h-3.5' />
-      <TipPopup title={t('workflow.common.pointerMode')} shortcuts={['v']}>
-        <div
-          className={cn(
-            'mr-[1px] flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg',
-            controlMode === ControlMode.Pointer ? 'bg-state-accent-active text-text-accent' : 'hover:bg-state-base-hover hover:text-text-secondary',
-            `${nodesReadOnly && 'cursor-not-allowed text-text-disabled hover:bg-transparent hover:text-text-disabled'}`,
-          )}
-          onClick={handleModePointer}
-        >
-          <RiCursorLine className='h-4 w-4' />
-        </div>
+      <Separator className="my-1 h-[0.5px] w-3.5" />
+      <TipPopup
+        title={t(($) => $['common.pointerMode'], { ns: 'workflow' })}
+        shortcut="workflow.pointer-mode"
+      >
+        <Toggle
+          pressed={controlMode === ControlMode.Pointer}
+          onPressedChange={handleModePointer}
+          disabled={moveModeReadOnly}
+          className={toolbarModeToggleClassName}
+          render={
+            <IconButton
+              size="lg"
+              aria-label={t(($) => $['common.pointerMode'], { ns: 'workflow' })}
+              disabled={moveModeReadOnly}
+              focusableWhenDisabled
+              className="me-px rounded-md"
+            >
+              <span aria-hidden className="i-ri-cursor-line size-4" />
+            </IconButton>
+          }
+        />
       </TipPopup>
-      <TipPopup title={t('workflow.common.handMode')} shortcuts={['h']}>
-        <div
-          className={cn(
-            'flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg',
-            controlMode === ControlMode.Hand ? 'bg-state-accent-active text-text-accent' : 'hover:bg-state-base-hover hover:text-text-secondary',
-            `${nodesReadOnly && 'cursor-not-allowed text-text-disabled hover:bg-transparent hover:text-text-disabled'}`,
-          )}
-          onClick={handleModeHand}
-        >
-          <RiHand className='h-4 w-4' />
-        </div>
+      <TipPopup
+        title={t(($) => $['common.handMode'], { ns: 'workflow' })}
+        shortcut="workflow.hand-mode"
+      >
+        <Toggle
+          pressed={controlMode === ControlMode.Hand}
+          onPressedChange={handleModeHand}
+          disabled={moveModeReadOnly}
+          className={toolbarModeToggleClassName}
+          render={
+            <IconButton
+              size="lg"
+              aria-label={t(($) => $['common.handMode'], { ns: 'workflow' })}
+              disabled={moveModeReadOnly}
+              focusableWhenDisabled
+              className="rounded-md"
+            >
+              <span aria-hidden className="i-ri-hand size-4" />
+            </IconButton>
+          }
+        />
       </TipPopup>
-      <Divider type='vertical' className='mx-0.5 h-3.5' />
-      <ExportImage />
-      <TipPopup title={t('workflow.panel.organizeBlocks')} shortcuts={['ctrl', 'o']}>
-        <div
-          className={cn(
-            'flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg hover:bg-state-base-hover hover:text-text-secondary',
-            `${nodesReadOnly && 'cursor-not-allowed text-text-disabled hover:bg-transparent hover:text-text-disabled'}`,
-          )}
+      {isCommentModeAvailable ? (
+        <TipPopup title={commentModeLabel} shortcut="workflow.comment-mode">
+          <Toggle
+            pressed={controlMode === ControlMode.Comment}
+            onPressedChange={handleModeComment}
+            disabled={!canUseCommentMode}
+            className={toolbarModeToggleClassName}
+            render={
+              <IconButton
+                size="lg"
+                aria-label={commentModeLabel}
+                disabled={!canUseCommentMode}
+                focusableWhenDisabled
+                className="ms-px rounded-md"
+              >
+                <span aria-hidden className="i-custom-public-other-comment size-4" />
+              </IconButton>
+            }
+          />
+        </TipPopup>
+      ) : upgradeDialog ? (
+        <TipPopup title={upgradeLabel}>
+          <DialogTrigger
+            handle={upgradeDialog}
+            onClick={() => upgradeOpened('canvas_comment_tool')}
+            render={
+              <IconButton size="lg" aria-label={upgradeLabel} className="ms-px rounded-md">
+                <span aria-hidden className="i-custom-public-other-comment size-4" />
+              </IconButton>
+            }
+          />
+        </TipPopup>
+      ) : null}
+      <Separator className="my-1 h-[0.5px] w-3.5" />
+      <TipPopup
+        title={t(($) => $['panel.organizeBlocks'], { ns: 'workflow' })}
+        shortcut="workflow.organize"
+      >
+        <IconButton
+          size="lg"
+          aria-label={t(($) => $['panel.organizeBlocks'], { ns: 'workflow' })}
+          disabled={nodesReadOnly}
+          focusableWhenDisabled
+          className="rounded-md"
           onClick={handleLayout}
         >
-          <RiFunctionAddLine className='h-4 w-4' />
-        </div>
+          <span aria-hidden className="i-ri-function-add-line size-4" />
+        </IconButton>
       </TipPopup>
+      <ExportImage />
     </div>
   )
 }

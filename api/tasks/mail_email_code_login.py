@@ -1,56 +1,64 @@
 import logging
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import click
-from celery import shared_task  # type: ignore
-from flask import render_template
+from celery import shared_task
 
-from extensions.ext_mail import mail
-from services.feature_service import FeatureService
+from extensions.ext_mail import Mail, mail
+from libs.email_i18n import EmailI18nService, EmailType, get_email_i18n_service
+
+logger = logging.getLogger(__name__)
 
 
 @shared_task(queue="mail")
-def send_email_code_login_mail_task(language: str, to: str, code: str):
+def send_email_code_login_mail_task(language: str, to: str, code: str) -> None:
     """
-    Async Send email code login mail
-    :param language: Language in which the email should be sent (e.g., 'en', 'zh')
-    :param to: Recipient email address
-    :param code: Email code to be included in the email
+    Send email code login email with internationalization support.
+
+    Args:
+        language: Language code for email localization
+        to: Recipient email address
+        code: Email verification code
     """
-    if not mail.is_inited():
-        return
+    LoginCodeMailDelivery(mail, get_email_i18n_service).send(language, to, code)
 
-    logging.info(click.style("Start email code login mail to {}".format(to), fg="green"))
-    start_at = time.perf_counter()
 
-    # send email code login mail using different languages
-    try:
-        if language == "zh-Hans":
-            template = "email_code_login_mail_template_zh-CN.html"
-            system_features = FeatureService.get_system_features()
-            if system_features.branding.enabled:
-                application_title = system_features.branding.application_title
-                template = "without-brand/email_code_login_mail_template_zh-CN.html"
-                html_content = render_template(template, to=to, code=code, application_title=application_title)
-            else:
-                html_content = render_template(template, to=to, code=code)
-            mail.send(to=to, subject="邮箱验证码", html=html_content)
-        else:
-            template = "email_code_login_mail_template_en-US.html"
-            system_features = FeatureService.get_system_features()
-            if system_features.branding.enabled:
-                application_title = system_features.branding.application_title
-                template = "without-brand/email_code_login_mail_template_en-US.html"
-                html_content = render_template(template, to=to, code=code, application_title=application_title)
-            else:
-                html_content = render_template(template, to=to, code=code)
-            mail.send(to=to, subject="Email Code", html=html_content)
+@dataclass(frozen=True)
+class LoginCodeMailDelivery:
+    """Deliver login mail using explicit mail and lazily constructed email services."""
 
-        end_at = time.perf_counter()
-        logging.info(
-            click.style(
-                "Send email code login mail to {} succeeded: latency: {}".format(to, end_at - start_at), fg="green"
+    mail_service: Mail
+    email_service_factory: Callable[[], EmailI18nService]
+
+    def send(self, language: str, to: str, code: str) -> None:
+        """Render and deliver in a Flask context when the injected mail is initialized.
+
+        Unavailable mail does not resolve the factory or log delivery. Factory,
+        rendering and transport failures are logged and swallowed.
+        """
+        if not self.mail_service.is_inited():
+            return
+
+        logger.info(click.style(f"Start email code login mail to {to}", fg="green"))
+        start_at = time.perf_counter()
+
+        try:
+            email_service = self.email_service_factory()
+            email_service.send_email(
+                email_type=EmailType.EMAIL_CODE_LOGIN,
+                language_code=language,
+                to=to,
+                template_context={
+                    "to": to,
+                    "code": code,
+                },
             )
-        )
-    except Exception:
-        logging.exception("Send email code login mail to {} failed".format(to))
+
+            end_at = time.perf_counter()
+            logger.info(
+                click.style(f"Send email code login mail to {to} succeeded: latency: {end_at - start_at}", fg="green")
+            )
+        except Exception:
+            logger.exception("Send email code login mail to %s failed", to)

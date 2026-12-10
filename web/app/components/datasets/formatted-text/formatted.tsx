@@ -1,12 +1,13 @@
-import type { ComponentProps, FC } from 'react'
-import classNames from '@/utils/classnames'
+import type { ComponentProps } from 'react'
+import { cn } from '@langgenius/dify-ui/cn'
 
-export type FormattedTextProps = ComponentProps<'p'>
+type FormattedTextProps = ComponentProps<'p'>
 
-export const FormattedText: FC<FormattedTextProps> = (props) => {
+export const FormattedText = (props: FormattedTextProps) => {
   const { className, ...rest } = props
-  return <p
-    {...rest}
-    className={classNames('leading-7', className)}
-  >{props.children}</p>
+  return (
+    <p {...rest} className={cn('leading-7', className)}>
+      {props.children}
+    </p>
+  )
 }

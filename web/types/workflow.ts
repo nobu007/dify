@@ -1,22 +1,39 @@
+import type {
+  WorkflowDraftVariableResponse,
+  WorkflowDraftVariableWithoutValueResponse,
+} from '@dify/contracts/api/console/apps/types.gen'
+import type { RefObject } from 'react'
 import type { Viewport } from 'reactflow'
-import type { BlockEnum, ConversationVariable, Edge, EnvironmentVariable, Node } from '@/app/components/workflow/types'
-import type { TransferMethod } from '@/types/app'
+import type { TransferMethod } from './app'
 import type { ErrorHandleTypeEnum } from '@/app/components/workflow/nodes/_base/components/error-handle/types'
+import type { FormInputItem, UserAction } from '@/app/components/workflow/nodes/human-input/types'
+import type {
+  BlockEnum,
+  CommonNodeType,
+  ConversationVariable,
+  Edge,
+  EnvironmentVariable,
+  InputVar,
+  Node,
+  Variable,
+} from '@/app/components/workflow/types'
+import type { RAGPipelineVariables } from '@/models/pipeline'
 
 export type AgentLogItem = {
-  node_execution_id: string,
-  id: string,
-  node_id: string,
-  parent_id?: string,
-  label: string,
-  data: object, // debug data
-  error?: string,
-  status: string,
+  id?: string
+  node_execution_id: string
+  message_id: string
+  node_id: string
+  parent_id?: string
+  label: string
+  data: object // debug data
+  error?: string
+  status: string
   metadata?: {
     elapsed_time?: number
     provider?: string
     icon?: string
-  },
+  }
 }
 
 export type AgentLogItemWithChildren = AgentLogItem & {
@@ -26,6 +43,7 @@ export type AgentLogItemWithChildren = AgentLogItem & {
 
 export type NodeTracing = {
   id: string
+  node_execution_id?: string | null
   index: number
   predecessor_node_id: string
   node_id: string
@@ -34,16 +52,22 @@ export type NodeTracing = {
   node_type: BlockEnum
   title: string
   inputs: any
+  inputs_truncated: boolean
   process_data: any
-  outputs?: any
+  process_data_truncated: boolean
+  outputs?: Record<string, any>
+  outputs_truncated: boolean
+  outputs_full_content?: {
+    download_url: string
+  }
   status: string
   parallel_run_id?: string
   error?: string
   elapsed_time: number
   execution_metadata?: {
-    total_tokens: number
-    total_price: number
-    currency: string
+    total_tokens?: number
+    total_price?: number
+    currency?: string
     iteration_id?: string
     iteration_index?: number
     loop_id?: string
@@ -83,7 +107,8 @@ export type NodeTracing = {
   details?: NodeTracing[][] // iteration or loop detail
   retryDetail?: NodeTracing[] // retry detail
   retry_index?: number
-  parallelDetail?: { // parallel detail. if is in parallel, this field will be set
+  parallelDetail?: {
+    // parallel detail. if is in parallel, this field will be set
     isParallelStartNode?: boolean
     parallelTitle?: string
     branchTitle?: string
@@ -94,6 +119,11 @@ export type NodeTracing = {
   parent_parallel_id?: string
   parent_parallel_start_node_id?: string
   agentLog?: AgentLogItemWithChildren[] // agent log
+}
+
+type VersionEnvironment = {
+  id: string
+  name: string
 }
 
 export type FetchWorkflowDraftResponse = {
@@ -116,29 +146,16 @@ export type FetchWorkflowDraftResponse = {
     id: string
     name: string
     email: string
-  },
+  }
   tool_published: boolean
   environment_variables?: EnvironmentVariable[]
   conversation_variables?: ConversationVariable[]
+  rag_pipeline_variables?: RAGPipelineVariables
   version: string
+  version_number?: number | null
   marked_name: string
   marked_comment: string
-}
-
-export type VersionHistory = FetchWorkflowDraftResponse
-
-export type FetchWorkflowDraftPageParams = {
-  appId: string
-  initialPage: number
-  limit: number
-  userId?: string
-  namedOnly?: boolean
-}
-
-export type FetchWorkflowDraftPageResponse = {
-  items: VersionHistory[]
-  has_more: boolean
-  page: number
+  environments?: VersionEnvironment[]
 }
 
 export type NodeTracingListResponse = {
@@ -152,8 +169,21 @@ export type WorkflowStartedResponse = {
   data: {
     id: string
     workflow_id: string
-    sequence_number: number
     created_at: number
+  }
+  conversation_id?: string // only in chatflow
+  message_id?: string // only in chatflow
+}
+
+export type WorkflowPausedResponse = {
+  task_id: string
+  workflow_run_id: string
+  event: string
+  data: {
+    outputs: any // todo: remove any
+    paused_nodes: string[]
+    reasons: unknown[]
+    workflow_run_id: string
   }
 }
 
@@ -198,6 +228,7 @@ export type FileResponse = {
   type: string
   url: string
   upload_file_id: string
+  remote_url: string
 }
 
 export type NodeFinishedResponse = {
@@ -269,6 +300,18 @@ export type TextChunkResponse = {
   event: string
   data: {
     text: string
+    from_variable_selector?: string[]
+  }
+}
+
+export type ReasoningChunkResponse = {
+  task_id: string
+  event: string
+  data: {
+    message_id: string
+    reasoning: string
+    node_id?: string
+    is_final?: boolean
   }
 }
 
@@ -281,74 +324,127 @@ export type TextReplaceResponse = {
   }
 }
 
+export type AgentLogStreamData = {
+  node_execution_id: string
+  id: string
+  label: string
+  parent_id?: string | null
+  error?: string | null
+  status: string
+  data: Record<string, unknown>
+  metadata?: Record<string, unknown>
+  node_id: string
+}
+
 export type AgentLogResponse = {
   task_id: string
   event: string
-  data: AgentLogItemWithChildren
+  data: AgentLogStreamData
 }
 
-export type WorkflowRunHistory = {
-  id: string
-  sequence_number: number
-  version: string
-  conversation_id?: string
-  message_id?: string
-  graph: {
-    nodes: Node[]
-    edges: Edge[]
-    viewport?: Viewport
-  }
-  inputs: Record<string, string>
-  status: string
-  outputs: Record<string, any>
-  error?: string
-  elapsed_time: number
-  total_tokens: number
-  total_steps: number
-  created_at: number
-  finished_at: number
-  created_by_account: {
-    id: string
-    name: string
-    email: string
-  }
-}
-export type WorkflowRunHistoryResponse = {
-  data: WorkflowRunHistory[]
+export type HumanInputFormData = {
+  form_version?: '1' | '2'
+  form_id: string
+  node_execution_id?: string
+  node_id: string
+  node_title: string
+  form_content: string
+  inputs: FormInputItem[]
+  actions: UserAction[]
+  form_token: string | null
+  resolved_default_values: Record<string, unknown>
+  display_in_ui: boolean
+  expiration_time: number | null
 }
 
-export type ChatRunHistoryResponse = {
-  data: WorkflowRunHistory[]
+export type HumanInputRequiredResponse = {
+  task_id: string
+  workflow_run_id: string
+  event: string
+  data: HumanInputFormData
 }
 
-export type NodesDefaultConfigsResponse = {
-  type: string
-  config: any
-}[]
+export type HumanInputFormValue = string | FileResponse | FileResponse[]
 
-export type ConversationVariableResponse = {
-  data: (ConversationVariable & { updated_at: number; created_at: number })[]
-  has_more: boolean
-  limit: number
-  total: number
-  page: number
+export type HumanInputResolvedValue = string | FileResponse | FileResponse[]
+
+export type HumanInputFilledFormData = {
+  form_id: string
+  node_id: string
+  node_title: string
+  rendered_content: string
+  action_id: string
+  action_text: string
+  form_content?: string
+  inputs?: FormInputItem[]
+  submitted_data?: Record<string, HumanInputFormValue>
+}
+
+export type HumanInputFormFilledResponse = {
+  task_id: string
+  workflow_run_id: string
+  event: string
+  data: HumanInputFilledFormData
+}
+
+export type HumanInputFormTimeoutData = {
+  form_id: string
+  node_id: string
+  node_title: string
+  expiration_time: number
+}
+
+export type HumanInputFormTimeoutResponse = {
+  task_id: string
+  workflow_run_id: string
+  event: string
+  data: HumanInputFormTimeoutData
 }
 
 export type IterationDurationMap = Record<string, number>
 export type LoopDurationMap = Record<string, number>
 export type LoopVariableMap = Record<string, any>
 
-export type WorkflowConfigResponse = {
-  parallel_depth_limit: number
-}
-
 export type PublishWorkflowParams = {
   title: string
   releaseNotes: string
 }
 
-export type UpdateWorkflowParams = {
-  workflowId: string
+export type WorkflowKind = 'standard' | 'evaluation'
+
+export type PanelProps = {
+  getInputVars: (textList: string[]) => InputVar[]
+  toVarInputs: (variables: Variable[]) => InputVar[]
+  runInputData: Record<string, any>
+  runInputDataRef: RefObject<Record<string, any>>
+  setRunInputData: (data: Record<string, any>) => void
+  runResult: any
+}
+
+// Var Inspect
+export const VarInInspectType = {
+  conversation: 'conversation',
+  environment: 'env',
+  node: 'node',
+  system: 'sys',
+} as const
+export type VarInInspectType = (typeof VarInInspectType)[keyof typeof VarInInspectType]
+
+export type VarInInspect = WorkflowDraftVariableWithoutValueResponse & {
+  value?: WorkflowDraftVariableResponse['value']
+  full_content?: Pick<
+    NonNullable<WorkflowDraftVariableResponse['full_content']>,
+    'size_bytes' | 'download_url'
+  > | null
+  schemaType?: string
+}
+
+export type NodeWithVar = {
+  nodeId: string
+  nodePayload: CommonNodeType
+  nodeType: BlockEnum
   title: string
-  releaseNotes: string
+  vars: VarInInspect[]
+  isSingRunRunning?: boolean
+  isValueFetched?: boolean
 }

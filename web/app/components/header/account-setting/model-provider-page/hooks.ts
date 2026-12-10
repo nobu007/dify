@@ -1,151 +1,69 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from 'react'
-import useSWR, { useSWRConfig } from 'swr'
-import { useContext } from 'use-context-selector'
+import type { ModelType } from '@dify/contracts/api/console/workspaces/types.gen'
+import type { PluginsSearchParams } from '@dify/contracts/marketplace'
 import type {
   CustomConfigurationModelFixedFields,
   DefaultModel,
-  DefaultModelResponse,
-  Model,
   ModelProvider,
-  ModelTypeEnum,
 } from './declarations'
+import { ORPCError } from '@orpc/client'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useDebouncedValue } from 'foxact/use-debounced-value'
+import { useCallback, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { useLocale } from '#i18n'
+import { useMarketplacePluginsByCollectionId } from '@/app/components/plugins/marketplace/hooks'
 import {
-  ConfigurationMethodEnum,
-  CustomConfigurationStatusEnum,
-  ModelStatusEnum,
-} from './declarations'
-import I18n from '@/context/i18n'
-import {
-  fetchDefaultModal,
-  fetchModelList,
-  fetchModelProviderCredentials,
-  fetchModelProviders,
-  getPayUrl,
-} from '@/service/common'
-import { useProviderContext } from '@/context/provider-context'
-import {
+  MARKETPLACE_PANEL_CACHE_OPTIONS,
   useMarketplacePlugins,
-} from '@/app/components/plugins/marketplace/hooks'
-import type { Plugin } from '@/app/components/plugins/types'
-import { PluginType } from '@/app/components/plugins/types'
-import { getMarketplacePluginsByCollectionId } from '@/app/components/plugins/marketplace/utils'
-import { useModalContextSelector } from '@/context/modal-context'
-import { useEventEmitterContextContext } from '@/context/event-emitter'
-import { UPDATE_MODEL_PROVIDER_CUSTOM_MODEL_LIST } from './provider-added-card'
-
-type UseDefaultModelAndModelList = (
-  defaultModel: DefaultModelResponse | undefined,
-  modelList: Model[],
-) => [DefaultModel | undefined, (model: DefaultModel) => void]
-export const useSystemDefaultModelAndModelList: UseDefaultModelAndModelList = (
-  defaultModel,
-  modelList,
-) => {
-  const currentDefaultModel = useMemo(() => {
-    const currentProvider = modelList.find(provider => provider.provider === defaultModel?.provider.provider)
-    const currentModel = currentProvider?.models.find(model => model.model === defaultModel?.model)
-    const currentDefaultModel = currentProvider && currentModel && {
-      model: currentModel.model,
-      provider: currentProvider.provider,
-    }
-
-    return currentDefaultModel
-  }, [defaultModel, modelList])
-  const [defaultModelState, setDefaultModelState] = useState<DefaultModel | undefined>(currentDefaultModel)
-  const handleDefaultModelChange = useCallback((model: DefaultModel) => {
-    setDefaultModelState(model)
-  }, [])
-  useEffect(() => {
-    setDefaultModelState(currentDefaultModel)
-  }, [currentDefaultModel])
-
-  return [defaultModelState, handleDefaultModelChange]
-}
+} from '@/app/components/plugins/marketplace/query'
+import { PluginCategoryEnum } from '@/app/components/plugins/types'
+import { toast } from '@/app/notifications'
+import { reportRequestError } from '@/app/query-error-toast'
+import { getModelLanguage } from '@/i18n/metadata'
+import { consoleQuery } from '@/service/console'
+import { invalidateQueryKeys } from '@/service/query-invalidation'
+import { useExpandModelProviderList } from './atoms'
+import { CustomConfigurationStatusEnum, ModelStatusEnum, ModelTypeEnum } from './declarations'
+import { modelProviderDetailsQueryOptions } from './utils'
 
 export const useLanguage = () => {
-  const { locale } = useContext(I18n)
-  return locale.replace('-', '_')
+  const locale = useLocale()
+  return getModelLanguage(locale)
 }
 
-export const useProviderCredentialsAndLoadBalancing = (
-  provider: string,
-  configurationMethod: ConfigurationMethodEnum,
-  configured?: boolean,
-  currentCustomConfigurationModelFixedFields?: CustomConfigurationModelFixedFields,
+type ModelQueryOptions = {
+  enabled?: boolean
+}
+
+export const useDefaultModel = (
+  type: ModelTypeEnum,
+  { enabled = true }: ModelQueryOptions = {},
 ) => {
-  const { data: predefinedFormSchemasValue, mutate: mutatePredefined } = useSWR(
-    (configurationMethod === ConfigurationMethodEnum.predefinedModel && configured)
-      ? `/workspaces/current/model-providers/${provider}/credentials`
-      : null,
-    fetchModelProviderCredentials,
-  )
-  const { data: customFormSchemasValue, mutate: mutateCustomized } = useSWR(
-    (configurationMethod === ConfigurationMethodEnum.customizableModel && currentCustomConfigurationModelFixedFields)
-      ? `/workspaces/current/model-providers/${provider}/models/credentials?model=${currentCustomConfigurationModelFixedFields?.__model_name}&model_type=${currentCustomConfigurationModelFixedFields?.__model_type}`
-      : null,
-    fetchModelProviderCredentials,
+  const { data, refetch, isPending } = useQuery(
+    consoleQuery.workspaces.current.defaultModel.get.queryOptions({
+      input: { query: { model_type: type } },
+      enabled,
+    }),
   )
 
-  const credentials = useMemo(() => {
-    return configurationMethod === ConfigurationMethodEnum.predefinedModel
-      ? predefinedFormSchemasValue?.credentials
-      : customFormSchemasValue?.credentials
-        ? {
-          ...customFormSchemasValue?.credentials,
-          ...currentCustomConfigurationModelFixedFields,
-        }
-        : undefined
-  }, [
-    configurationMethod,
-    currentCustomConfigurationModelFixedFields,
-    customFormSchemasValue?.credentials,
-    predefinedFormSchemasValue?.credentials,
-  ])
-
-  const mutate = useMemo(() => () => {
-    mutatePredefined()
-    mutateCustomized()
-  }, [mutateCustomized, mutatePredefined])
-
   return {
-    credentials,
-    loadBalancing: (configurationMethod === ConfigurationMethodEnum.predefinedModel
-      ? predefinedFormSchemasValue
-      : customFormSchemasValue
-    )?.load_balancing,
-    mutate,
-  }
-  // as ([Record<string, string | boolean | undefined> | undefined, ModelLoadBalancingConfig | undefined])
-}
-
-export const useModelList = (type: ModelTypeEnum) => {
-  const { data, mutate, isLoading } = useSWR(`/workspaces/current/models/model-types/${type}`, fetchModelList)
-
-  return {
-    data: data?.data || [],
-    mutate,
-    isLoading,
+    // An unset default model comes back as null.
+    data: data?.data ?? undefined,
+    mutate: refetch,
+    isLoading: enabled && isPending,
   }
 }
 
-export const useDefaultModel = (type: ModelTypeEnum) => {
-  const { data, mutate, isLoading } = useSWR(`/workspaces/current/default-model?model_type=${type}`, fetchDefaultModal)
-
-  return {
-    data: data?.data,
-    mutate,
-    isLoading,
-  }
-}
-
-export const useCurrentProviderAndModel = (modelList: Model[], defaultModel?: DefaultModel) => {
-  const currentProvider = modelList.find(provider => provider.provider === defaultModel?.provider)
-  const currentModel = currentProvider?.models.find(model => model.model === defaultModel?.model)
+export const getCurrentProviderAndModel = <
+  TProvider extends { models: Array<{ model: string }>; provider: string },
+>(
+  modelList: TProvider[],
+  defaultModel?: DefaultModel,
+) => {
+  const currentProvider = modelList.find((provider) => provider.provider === defaultModel?.provider)
+  const currentModel: TProvider['models'][number] | undefined = currentProvider?.models.find(
+    (model) => model.model === defaultModel?.model,
+  )
 
   return {
     currentProvider,
@@ -153,13 +71,24 @@ export const useCurrentProviderAndModel = (modelList: Model[], defaultModel?: De
   }
 }
 
-export const useTextGenerationCurrentProviderAndModelAndModelList = (defaultModel?: DefaultModel) => {
-  const { textGenerationModelList } = useProviderContext()
-  const activeTextGenerationModelList = textGenerationModelList.filter(model => model.status === ModelStatusEnum.active)
-  const {
-    currentProvider,
-    currentModel,
-  } = useCurrentProviderAndModel(textGenerationModelList, defaultModel)
+export { getCurrentProviderAndModel as useCurrentProviderAndModel }
+
+export const useTextGenerationCurrentProviderAndModelAndModelList = (
+  defaultModel?: DefaultModel,
+) => {
+  const { data: textGenerationModelList = [] } = useQuery(
+    consoleQuery.workspaces.current.models.modelTypes.byModelType.get.queryOptions({
+      input: { params: { model_type: ModelTypeEnum.textGeneration } },
+      select: (response) => response.data,
+    }),
+  )
+  const activeTextGenerationModelList = textGenerationModelList.filter(
+    (model) => model.status === ModelStatusEnum.active,
+  )
+  const { currentProvider, currentModel } = getCurrentProviderAndModel(
+    textGenerationModelList,
+    defaultModel,
+  )
 
   return {
     currentProvider,
@@ -170,7 +99,12 @@ export const useTextGenerationCurrentProviderAndModelAndModelList = (defaultMode
 }
 
 export const useModelListAndDefaultModel = (type: ModelTypeEnum) => {
-  const { data: modelList } = useModelList(type)
+  const { data: modelList = [] } = useQuery(
+    consoleQuery.workspaces.current.models.modelTypes.byModelType.get.queryOptions({
+      input: { params: { model_type: type } },
+      select: (response) => response.data,
+    }),
+  )
   const { data: defaultModel } = useDefaultModel(type)
 
   return {
@@ -181,10 +115,10 @@ export const useModelListAndDefaultModel = (type: ModelTypeEnum) => {
 
 export const useModelListAndDefaultModelAndCurrentProviderAndModel = (type: ModelTypeEnum) => {
   const { modelList, defaultModel } = useModelListAndDefaultModel(type)
-  const { currentProvider, currentModel } = useCurrentProviderAndModel(
-    modelList,
-    { provider: defaultModel?.provider.provider || '', model: defaultModel?.model || '' },
-  )
+  const { currentProvider, currentModel } = getCurrentProviderAndModel(modelList, {
+    provider: defaultModel?.provider.provider || '',
+    model: defaultModel?.model || '',
+  })
 
   return {
     modelList,
@@ -195,159 +129,179 @@ export const useModelListAndDefaultModelAndCurrentProviderAndModel = (type: Mode
 }
 
 export const useUpdateModelList = () => {
-  const { mutate } = useSWRConfig()
+  const queryClient = useQueryClient()
 
-  const updateModelList = useCallback((type: ModelTypeEnum) => {
-    mutate(`/workspaces/current/models/model-types/${type}`)
-  }, [mutate])
+  const updateModelList = useCallback(
+    (type: ModelTypeEnum | ModelType) => {
+      void invalidateQueryKeys(queryClient, [
+        consoleQuery.workspaces.current.models.modelTypes.byModelType.get.queryKey({
+          input: {
+            params: {
+              model_type: type,
+            },
+          },
+        }),
+      ])
+    },
+    [queryClient],
+  )
 
   return updateModelList
 }
 
-export const useAnthropicBuyQuota = () => {
-  const [loading, setLoading] = useState(false)
-
-  const handleGetPayUrl = async () => {
-    if (loading)
-      return
-
-    setLoading(true)
-    try {
-      const res = await getPayUrl('/workspaces/current/model-providers/anthropic/checkout-url')
-
-      window.location.href = res.url
-    }
-    finally {
-      setLoading(false)
-    }
-  }
-
-  return handleGetPayUrl
-}
-
-export const useModelProviders = () => {
-  const { data: providersData, mutate, isLoading } = useSWR('/workspaces/current/model-providers', fetchModelProviders)
-
-  return {
-    data: providersData?.data || [],
-    mutate,
-    isLoading,
-  }
-}
-
 export const useUpdateModelProviders = () => {
-  const { mutate } = useSWRConfig()
+  const queryClient = useQueryClient()
 
   const updateModelProviders = useCallback(() => {
-    mutate('/workspaces/current/model-providers')
-  }, [mutate])
+    void invalidateQueryKeys(queryClient, [
+      consoleQuery.workspaces.current.modelProviders.summary.get.key(),
+      consoleQuery.workspaces.current.modelProviders.get.key(),
+    ])
+  }, [queryClient])
 
   return updateModelProviders
 }
 
-export const useMarketplaceAllPlugins = (providers: ModelProvider[], searchText: string) => {
-  const exclude = useMemo(() => {
-    return providers.map(provider => provider.provider.replace(/(.+)\/([^/]+)$/, '$1'))
-  }, [providers])
-  const [collectionPlugins, setCollectionPlugins] = useState<Plugin[]>([])
+/** Loads the provider's details on demand and reports a failed load once, itself. */
+export const useLazyModelProviderDetail = (providerName: string) => {
+  const { t } = useTranslation(['common'])
+  const [enabled, setEnabled] = useState(false)
+  const queryClient = useQueryClient()
+  const { data, isFetching } = useQuery({
+    ...modelProviderDetailsQueryOptions(),
+    enabled,
+  })
+  const providerDetail = data?.data.find((provider) => provider.provider === providerName)
 
-  const {
-    plugins,
-    queryPlugins,
-    queryPluginsWithDebounced,
-    isLoading,
-  } = useMarketplacePlugins()
+  const loadProviderDetail = useCallback(async () => {
+    setEnabled(true)
+    try {
+      const response = await queryClient.query({
+        ...modelProviderDetailsQueryOptions(),
+        meta: { errorToast: false },
+      })
+      const detail = response.data.find((provider) => provider.provider === providerName)
+      if (!detail) toast.error(t(($) => $['api.actionFailed'], { ns: 'common' }))
+      return detail
+    } catch (error) {
+      // An HTTP failure carries the server's reason; a request that got no response does not.
+      if (error instanceof ORPCError) reportRequestError(error)
+      else toast.error(t(($) => $['api.actionFailed'], { ns: 'common' }))
+      return undefined
+    }
+  }, [providerName, queryClient, t])
 
-  const getCollectionPlugins = useCallback(async () => {
-    const collectionPlugins = await getMarketplacePluginsByCollectionId('__model-settings-pinned-models')
+  return {
+    providerDetail,
+    loadProviderDetail,
+    isProviderDetailEnabled: enabled,
+    isLoadingProviderDetail: enabled && isFetching,
+  }
+}
 
-    setCollectionPlugins(collectionPlugins)
-  }, [])
-
-  useEffect(() => {
-    getCollectionPlugins()
-  }, [getCollectionPlugins])
-
-  useEffect(() => {
-    if (searchText) {
-      queryPluginsWithDebounced({
-        query: searchText,
-        category: PluginType.model,
+export const useMarketplaceAllPlugins = (
+  searchText: string,
+  installedPluginIds: string[],
+  enabled = true,
+) => {
+  const exclude = installedPluginIds
+  const { plugins: collectionPlugins = [], isLoading: isCollectionLoading } =
+    useMarketplacePluginsByCollectionId(enabled ? '__model-settings-pinned-models' : undefined)
+  // Typing waits 500 ms before searching; clearing the search lists the whole category at once.
+  const debouncedSearchText = useDebouncedValue(searchText, 500)
+  const marketplaceSearchParams = useMemo<PluginsSearchParams | undefined>(() => {
+    if (!enabled) return undefined
+    if (searchText && debouncedSearchText) {
+      return {
+        query: debouncedSearchText,
+        category: PluginCategoryEnum.model,
         exclude,
         type: 'plugin',
-        sortBy: 'install_count',
-        sortOrder: 'DESC',
-      })
+        sort_by: 'install_count',
+        sort_order: 'DESC',
+      }
     }
-    else {
-      queryPlugins({
-        query: '',
-        category: PluginType.model,
-        type: 'plugin',
-        pageSize: 1000,
-        exclude,
-        sortBy: 'install_count',
-        sortOrder: 'DESC',
-      })
+    return {
+      query: '',
+      category: PluginCategoryEnum.model,
+      type: 'plugin',
+      page_size: 1000,
+      exclude,
+      sort_by: 'install_count',
+      sort_order: 'DESC',
     }
-  }, [queryPlugins, queryPluginsWithDebounced, searchText, exclude])
+  }, [debouncedSearchText, enabled, exclude, searchText])
+  const pluginsQuery = useMarketplacePlugins(marketplaceSearchParams, {
+    keepPreviousResults: false,
+    ...MARKETPLACE_PANEL_CACHE_OPTIONS,
+  })
+  const plugins = useMemo(
+    () =>
+      pluginsQuery.data?.pages.flatMap((page) => page.plugins) ??
+      // A failed search lists nothing beyond the pinned collection.
+      (pluginsQuery.isError ? [] : undefined),
+    [pluginsQuery.data, pluginsQuery.isError],
+  )
 
   const allPlugins = useMemo(() => {
-    const allPlugins = [...collectionPlugins.filter(plugin => !exclude.includes(plugin.plugin_id))]
+    if (!enabled) return []
+
+    const allPlugins = collectionPlugins.filter((plugin) => !exclude.includes(plugin.plugin_id))
 
     if (plugins?.length) {
       for (let i = 0; i < plugins.length; i++) {
         const plugin = plugins[i]
 
-        if (plugin.type !== 'bundle' && !allPlugins.find(p => p.plugin_id === plugin.plugin_id))
-          allPlugins.push(plugin)
+        if (
+          !exclude.includes(plugin!.plugin_id) &&
+          plugin!.type !== 'bundle' &&
+          !allPlugins.find((p) => p.plugin_id === plugin!.plugin_id)
+        )
+          allPlugins.push(plugin!)
       }
     }
 
     return allPlugins
-  }, [plugins, collectionPlugins, exclude])
+  }, [enabled, plugins, collectionPlugins, exclude])
 
   return {
-    plugins: allPlugins,
-    isLoading,
+    plugins:
+      enabled && searchText
+        ? plugins?.filter((plugin) => !exclude.includes(plugin.plugin_id))
+        : allPlugins,
+    isLoading: enabled && (isCollectionLoading || pluginsQuery.isLoading),
   }
 }
 
-export const useModelModalHandler = () => {
-  const setShowModelModal = useModalContextSelector(state => state.setShowModelModal)
-  const updateModelProviders = useUpdateModelProviders()
+export const useRefreshModel = () => {
+  const expandModelProviderList = useExpandModelProviderList()
   const updateModelList = useUpdateModelList()
-  const { eventEmitter } = useEventEmitterContextContext()
+  // Runs after a model provider write. That write already refreshes its own domain (the
+  // provider lists and the provider's model list); the per-model-type lists belong to another.
+  const handleRefreshModel = useCallback(
+    (
+      provider: ModelProvider,
+      CustomConfigurationModelFixedFields?: CustomConfigurationModelFixedFields,
+      refreshModelList?: boolean,
+    ) => {
+      provider.supported_model_types.forEach((type) => {
+        updateModelList(type)
+      })
 
-  return (
-    provider: ModelProvider,
-    configurationMethod: ConfigurationMethodEnum,
-    CustomConfigurationModelFixedFields?: CustomConfigurationModelFixedFields,
-  ) => {
-    setShowModelModal({
-      payload: {
-        currentProvider: provider,
-        currentConfigurationMethod: configurationMethod,
-        currentCustomConfigurationModelFixedFields: CustomConfigurationModelFixedFields,
-      },
-      onSaveCallback: () => {
-        updateModelProviders()
+      if (
+        refreshModelList &&
+        provider.custom_configuration.status === CustomConfigurationStatusEnum.active
+      ) {
+        expandModelProviderList(provider.provider)
 
-        provider.supported_model_types.forEach((type) => {
-          updateModelList(type)
-        })
+        if (CustomConfigurationModelFixedFields?.__model_type)
+          updateModelList(CustomConfigurationModelFixedFields.__model_type)
+      }
+    },
+    [expandModelProviderList, updateModelList],
+  )
 
-        if (configurationMethod === ConfigurationMethodEnum.customizableModel
-            && provider.custom_configuration.status === CustomConfigurationStatusEnum.active) {
-          eventEmitter?.emit({
-            type: UPDATE_MODEL_PROVIDER_CUSTOM_MODEL_LIST,
-            payload: provider.provider,
-          } as any)
-
-          if (CustomConfigurationModelFixedFields?.__model_type)
-            updateModelList(CustomConfigurationModelFixedFields.__model_type)
-        }
-      },
-    })
+  return {
+    handleRefreshModel,
   }
 }

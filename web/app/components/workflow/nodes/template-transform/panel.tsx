@@ -1,29 +1,19 @@
-import type { FC } from 'react'
-import React from 'react'
+import type { TemplateTransformNodeType } from './types'
+import type { NodePanelProps } from '@/app/components/workflow/types'
+import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  RiQuestionLine,
-} from '@remixicon/react'
+import CodeEditor from '@/app/components/workflow/nodes/_base/components/editor/code-editor/editor-support-vars'
+import Field from '@/app/components/workflow/nodes/_base/components/field'
+import OutputVars, { VarItem } from '@/app/components/workflow/nodes/_base/components/output-vars'
+import Split from '@/app/components/workflow/nodes/_base/components/split'
+import VarList from '@/app/components/workflow/nodes/_base/components/variable/var-list'
 import { CodeLanguage } from '../code/types'
 import useConfig from './use-config'
-import type { TemplateTransformNodeType } from './types'
-import VarList from '@/app/components/workflow/nodes/_base/components/variable/var-list'
-import AddButton from '@/app/components/base/button/add-button'
-import Field from '@/app/components/workflow/nodes/_base/components/field'
-import Split from '@/app/components/workflow/nodes/_base/components/split'
-import CodeEditor from '@/app/components/workflow/nodes/_base/components/editor/code-editor/editor-support-vars'
-import OutputVars, { VarItem } from '@/app/components/workflow/nodes/_base/components/output-vars'
-import type { NodePanelProps } from '@/app/components/workflow/types'
-import BeforeRunForm from '@/app/components/workflow/nodes/_base/components/before-run-form'
-import ResultPanel from '@/app/components/workflow/run/result-panel'
 
-const i18nPrefix = 'workflow.nodes.templateTransform'
+const i18nPrefix = 'nodes.templateTransform'
 
-const Panel: FC<NodePanelProps<TemplateTransformNodeType>> = ({
-  id,
-  data,
-}) => {
-  const { t } = useTranslation()
+const Panel = ({ id, data }: NodePanelProps<TemplateTransformNodeType>) => {
+  const { t } = useTranslation(['common', 'workflow'])
 
   const {
     readOnly,
@@ -35,26 +25,24 @@ const Panel: FC<NodePanelProps<TemplateTransformNodeType>> = ({
     handleAddEmptyVariable,
     handleCodeChange,
     filterVar,
-    // single run
-    isShowSingleRun,
-    hideSingleRun,
-    runningStatus,
-    handleRun,
-    handleStop,
-    varInputs,
-    inputVarValues,
-    setInputVarValues,
-    runResult,
   } = useConfig(id, data)
 
   return (
-    <div className='mt-2'>
-      <div className='space-y-4 px-4 pb-4'>
-
+    <div className="mt-2">
+      <div className="space-y-4 px-4 pb-4">
         <Field
-          title={t(`${i18nPrefix}.inputVars`)}
+          title={t(($) => $[`${i18nPrefix}.inputVars`], { ns: 'workflow' })}
           operations={
-            !readOnly ? <AddButton onClick={handleAddEmptyVariable} /> : undefined
+            !readOnly ? (
+              <button
+                type="button"
+                aria-label={`${t(($) => $['operation.add'], { ns: 'common' })} ${t(($) => $[`${i18nPrefix}.inputVars`], { ns: 'workflow' })}`}
+                className="rounded-md border-none bg-transparent p-1 select-none hover:bg-state-base-hover focus-visible:outline-1 focus-visible:outline-offset-0 focus-visible:outline-components-input-border-active focus-visible:outline-solid"
+                onClick={handleAddEmptyVariable}
+              >
+                <span className="i-ri-add-line size-4 text-text-tertiary" aria-hidden="true" />
+              </button>
+            ) : undefined
           }
         >
           <VarList
@@ -76,18 +64,20 @@ const Panel: FC<NodePanelProps<TemplateTransformNodeType>> = ({
           readOnly={readOnly}
           language={CodeLanguage.python3}
           title={
-            <div className='uppercase'>{t(`${i18nPrefix}.code`)}</div>
+            <div className="uppercase">{t(($) => $[`${i18nPrefix}.code`], { ns: 'workflow' })}</div>
           }
           headerRight={
-            <div className='flex items-center'>
+            <div className="flex items-center">
               <a
-                className='flex h-[18px] items-center space-x-0.5 text-xs font-normal text-text-tertiary'
+                className="flex h-4.5 items-center space-x-0.5 text-xs font-normal text-text-tertiary"
                 href="https://jinja.palletsprojects.com/en/3.1.x/templates/"
-                target='_blank'>
-                <span>{t(`${i18nPrefix}.codeSupportTip`)}</span>
-                <RiQuestionLine className='h-3 w-3' />
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>{t(($) => $[`${i18nPrefix}.codeSupportTip`], { ns: 'workflow' })}</span>
+                <span aria-hidden="true" className="i-ri-question-line size-3" />
               </a>
-              <div className='mx-1.5 h-3 w-px bg-divider-regular'></div>
+              <div className="mx-1.5 h-3 w-px bg-divider-regular"></div>
             </div>
           }
           value={inputs.template}
@@ -99,32 +89,15 @@ const Panel: FC<NodePanelProps<TemplateTransformNodeType>> = ({
         <OutputVars>
           <>
             <VarItem
-              name='output'
-              type='string'
-              description={t(`${i18nPrefix}.outputVars.output`)}
+              name="output"
+              type="string"
+              description={t(($) => $[`${i18nPrefix}.outputVars.output`], { ns: 'workflow' })}
             />
           </>
         </OutputVars>
       </div>
-      {isShowSingleRun && (
-        <BeforeRunForm
-          nodeName={inputs.title}
-          onHide={hideSingleRun}
-          forms={[
-            {
-              inputs: varInputs,
-              values: inputVarValues,
-              onChange: setInputVarValues,
-            },
-          ]}
-          runningStatus={runningStatus}
-          onRun={handleRun}
-          onStop={handleStop}
-          result={<ResultPanel {...runResult} showSteps={false} />}
-        />
-      )}
     </div>
   )
 }
 
-export default React.memo(Panel)
+export default memo(Panel)

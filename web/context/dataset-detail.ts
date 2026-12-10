@@ -1,17 +1,22 @@
-import { createContext, useContext, useContextSelector } from 'use-context-selector'
-import type { DataSet } from '@/models/datasets'
-import type { IndexingType } from '@/app/components/datasets/create/step-two'
+import type { DatasetDetailWithPartialMembersResponse } from '@dify/contracts/api/console/datasets/types.gen'
+import type { QueryObserverResult, RefetchOptions } from '@tanstack/react-query'
+import type { IndexingType } from '@/models/datasets'
+import { createContext, useContextSelector } from 'use-context-selector'
 
 type DatasetDetailContextValue = {
   indexingTechnique?: IndexingType
-  dataset?: DataSet
-  mutateDatasetRes?: () => void
+  dataset?: DatasetDetailWithPartialMembersResponse
+  mutateDatasetRes?: (
+    options?: RefetchOptions,
+  ) => Promise<QueryObserverResult<DatasetDetailWithPartialMembersResponse, Error>>
 }
 const DatasetDetailContext = createContext<DatasetDetailContextValue>({})
 
-export const useDatasetDetailContext = () => useContext(DatasetDetailContext)
+export const useDatasetDetailContext = () => useContextSelector(DatasetDetailContext, (v) => v)
 
-export const useDatasetDetailContextWithSelector = (selector: (value: DatasetDetailContextValue) => any) => {
+export const useDatasetDetailContextWithSelector = <T>(
+  selector: (value: DatasetDetailContextValue) => T,
+): T => {
   return useContextSelector(DatasetDetailContext, selector)
 }
 export default DatasetDetailContext

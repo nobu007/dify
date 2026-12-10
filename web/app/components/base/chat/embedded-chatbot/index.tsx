@@ -1,148 +1,99 @@
-import {
-  useEffect,
-  useState,
-} from 'react'
-import { useAsyncEffect } from 'ahooks'
+'use client'
+import type { AppData } from '@/models/share'
+import { useMediaQuery } from '@langgenius/dify-ui/use-media-query'
+import { useSuspenseQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import {
-  EmbeddedChatbotContext,
-  useEmbeddedChatbotContext,
-} from './context'
-import { useEmbeddedChatbot } from './hooks'
-import { isDify } from './utils'
-import { useThemeContext } from './theme/theme-context'
-import { CssTransform } from './theme/utils'
-import { checkOrSetAccessToken } from '@/app/components/share/utils'
-import AppUnavailable from '@/app/components/base/app-unavailable'
-import useBreakpoints, { MediaType } from '@/hooks/use-breakpoints'
-import Loading from '@/app/components/base/loading'
+import { LoadingPlaceholder } from '@/app/components/base/loading-placeholder'
+import { DifyLogo } from '@/app/components/base/logo/dify-logo'
 import LogoHeader from '@/app/components/base/logo/logo-embedded-chat-header'
-import Header from '@/app/components/base/chat/embedded-chatbot/header'
-import ChatWrapper from '@/app/components/base/chat/embedded-chatbot/chat-wrapper'
-import DifyLogo from '@/app/components/base/logo/dify-logo'
-import cn from '@/utils/classnames'
+import { WebAppConnectionsProvider } from '@/app/components/share/connections/connection-provider'
+import { ContextSelectorProvider } from '@/context/selector-provider'
+import { systemFeaturesQueryOptions } from '@/features/system-features/client'
 import useDocumentTitle from '@/hooks/use-document-title'
-import { useGlobalPublicStore } from '@/context/global-public-context'
+import { AppSourceType } from '@/service/share'
+import { resolveWebAppAddress } from '@/service/webapp-address'
+import ChatWrapper from './chat-wrapper'
+import { EmbeddedChatbotContext, useEmbeddedChatbotContext } from './context'
+import Header from './header'
+import { useEmbeddedChatbot } from './hooks'
+import { createTheme } from './theme/theme'
+import { isDify } from './utils'
 
 const Chatbot = () => {
   const {
-    userCanAccess,
-    isMobile,
+    isBelowSm,
     allowResetChat,
-    appInfoError,
-    appInfoLoading,
     appData,
     appChatListDataLoading,
     chatShouldReloadKey,
+    conversationSession,
     handleNewConversation,
-    themeBuilder,
+    theme,
   } = useEmbeddedChatbotContext()
-  const { t } = useTranslation()
-  const systemFeatures = useGlobalPublicStore(s => s.systemFeatures)
+  const { t } = useTranslation(['share'])
+  const { data: systemFeatures } = useSuspenseQuery(systemFeaturesQueryOptions())
 
-  const customConfig = appData?.custom_config
   const site = appData?.site
+  const showMobileBrandBar = isBelowSm && !appData?.custom_config?.remove_webapp_brand
 
   const difyIcon = <LogoHeader />
 
-  useEffect(() => {
-    themeBuilder?.buildTheme(site?.chat_color_theme, site?.chat_color_theme_inverted)
-  }, [site, customConfig, themeBuilder])
-
   useDocumentTitle(site?.title || 'Chat')
 
-  if (appInfoLoading) {
-    return (
-      <>
-        {!isMobile && <Loading type='app' />}
-        {isMobile && (
-          <div className={cn('relative')}>
-            <div className={cn('flex h-[calc(100vh_-_60px)] flex-col rounded-2xl border-[0.5px] border-components-panel-border shadow-xs')}>
-              <Loading type='app' />
-            </div>
-          </div>
-        )}
-      </>
-    )
-  }
-
-  if (!userCanAccess)
-    return <AppUnavailable code={403} unknownReason='no permission.' />
-
-  if (appInfoError) {
-    return (
-      <>
-        {!isMobile && <AppUnavailable />}
-        {isMobile && (
-          <div className={cn('relative')}>
-            <div className={cn('flex h-[calc(100vh_-_60px)] flex-col rounded-2xl border-[0.5px] border-components-panel-border shadow-xs')}>
-              <AppUnavailable />
-            </div>
-          </div>
-        )}
-      </>
-    )
-  }
   return (
-    <div className='relative'>
-      <div
-        className={cn(
-          'flex flex-col rounded-2xl border border-components-panel-border-subtle',
-          isMobile ? 'h-[calc(100vh_-_60px)] border-[0.5px] border-components-panel-border shadow-xs' : 'h-[100vh] bg-chatbot-bg',
-        )}
-        style={isMobile ? Object.assign({}, CssTransform(themeBuilder?.theme?.backgroundHeaderColorStyle ?? '')) : {}}
-      >
+    <div className="relative">
+      <div className="flex h-screen flex-col overflow-hidden bg-chatbot-bg">
         <Header
-          isMobile={isMobile}
+          isBelowSm={isBelowSm}
           allowResetChat={allowResetChat}
           title={site?.title || ''}
           customerIcon={isDify() ? difyIcon : ''}
-          theme={themeBuilder?.theme}
+          theme={theme}
           onCreateNewChat={handleNewConversation}
         />
-        <div className={cn('flex grow flex-col overflow-y-auto', isMobile && '!h-[calc(100vh_-_3rem)] rounded-2xl bg-chatbot-bg')}>
-          {appChatListDataLoading && (
-            <Loading type='app' />
-          )}
-          {!appChatListDataLoading && (
-            <ChatWrapper key={chatShouldReloadKey} />
-          )}
-        </div>
-      </div>
-      {/* powered by */}
-      {isMobile && (
-        <div className='flex h-[60px] shrink-0 items-center pl-2'>
-          {!appData?.custom_config?.remove_webapp_brand && (
-            <div className={cn(
-              'flex shrink-0 items-center gap-1.5 px-2',
-            )}>
-              <div className='system-2xs-medium-uppercase text-text-tertiary'>{t('share.chat.poweredBy')}</div>
-              {
-                systemFeatures.branding.enabled && systemFeatures.branding.workspace_logo
-                  ? <img src={systemFeatures.branding.workspace_logo} alt='logo' className='block h-5 w-auto' />
-                  : appData?.custom_config?.replace_webapp_logo
-                    ? <img src={`${appData?.custom_config?.replace_webapp_logo}`} alt='logo' className='block h-5 w-auto' />
-                    : <DifyLogo size='small' />
-              }
+        <div className="flex min-h-0 grow flex-col overflow-hidden">
+          <div className="flex min-h-0 grow flex-col overflow-y-auto">
+            {appChatListDataLoading && <LoadingPlaceholder className="h-full" />}
+            {!appChatListDataLoading && (
+              <ChatWrapper key={JSON.stringify([chatShouldReloadKey, conversationSession])} />
+            )}
+          </div>
+          {/* powered by */}
+          {showMobileBrandBar && (
+            <div className="flex h-8 shrink-0 items-center justify-center bg-components-chat-input-bg-mask-2 pb-1.5">
+              <div className="flex shrink-0 items-center gap-1.5 px-2">
+                <div className="system-2xs-medium-uppercase text-text-tertiary">
+                  {t(($) => $['chat.poweredBy'], { ns: 'share' })}
+                </div>
+                {systemFeatures.branding.enabled && systemFeatures.branding.workspace_logo ? (
+                  <img
+                    src={systemFeatures.branding.workspace_logo}
+                    alt="logo"
+                    className="block h-4 w-auto"
+                  />
+                ) : appData?.custom_config?.replace_webapp_logo ? (
+                  <img
+                    src={`${appData?.custom_config?.replace_webapp_logo}`}
+                    alt="logo"
+                    className="block h-4 w-auto"
+                  />
+                ) : (
+                  <DifyLogo alt="Dify" size="small" />
+                )}
+              </div>
             </div>
           )}
         </div>
-      )}
+      </div>
     </div>
   )
 }
 
 const EmbeddedChatbotWrapper = () => {
-  const media = useBreakpoints()
-  const isMobile = media === MediaType.mobile
-  const themeBuilder = useThemeContext()
+  const isBelowSm = useMediaQuery('(width < 40rem)', {})
 
   const {
-    appInfoError,
-    appInfoLoading,
     appData,
-    accessMode,
-    userCanAccess,
     appParams,
     appMeta,
     appChatListDataLoading,
@@ -160,6 +111,7 @@ const EmbeddedChatbotWrapper = () => {
     handleChangeConversation,
     handleNewConversationCompleted,
     chatShouldReloadKey,
+    conversationSession,
     isInstalledApp,
     allowResetChat,
     appId,
@@ -172,79 +124,74 @@ const EmbeddedChatbotWrapper = () => {
     currentConversationInputs,
     setCurrentConversationInputs,
     allInputsHidden,
-  } = useEmbeddedChatbot()
+    initUserVariables,
+  } = useEmbeddedChatbot(AppSourceType.webApp)
+  const theme = createTheme(
+    appData?.site?.chat_color_theme ?? null,
+    appData?.site?.chat_color_theme_inverted ?? false,
+  )
 
-  return <EmbeddedChatbotContext.Provider value={{
-    userCanAccess,
-    accessMode,
-    appInfoError,
-    appInfoLoading,
-    appData,
-    appParams,
-    appMeta,
-    appChatListDataLoading,
-    currentConversationId,
-    currentConversationItem,
-    appPrevChatList,
-    pinnedConversationList,
-    conversationList,
-    newConversationInputs,
-    newConversationInputsRef,
-    handleNewConversationInputsChange,
-    inputsForms,
-    handleNewConversation,
-    handleStartChat,
-    handleChangeConversation,
-    handleNewConversationCompleted,
-    chatShouldReloadKey,
-    isMobile,
-    isInstalledApp,
-    allowResetChat,
-    appId,
-    handleFeedback,
-    currentChatInstanceRef,
-    themeBuilder,
-    clearChatList,
-    setClearChatList,
-    isResponding,
-    setIsResponding,
-    currentConversationInputs,
-    setCurrentConversationInputs,
-    allInputsHidden,
-  }}>
-    <Chatbot />
-  </EmbeddedChatbotContext.Provider>
+  const address = resolveWebAppAddress()
+  const chat = <Chatbot />
+  const supportsConnections = appData?.mode === 'advanced-chat' && address?.kind === 'default'
+
+  return (
+    <ContextSelectorProvider
+      context={EmbeddedChatbotContext}
+      value={{
+        appSourceType: AppSourceType.webApp,
+        appData: (appData as AppData) || null,
+        appParams,
+        appMeta,
+        appChatListDataLoading,
+        currentConversationId,
+        currentConversationItem,
+        appPrevChatList,
+        pinnedConversationList,
+        conversationList,
+        newConversationInputs,
+        newConversationInputsRef,
+        handleNewConversationInputsChange,
+        inputsForms,
+        handleNewConversation,
+        handleStartChat,
+        handleChangeConversation,
+        handleNewConversationCompleted,
+        chatShouldReloadKey,
+        conversationSession: supportsConnections ? conversationSession : undefined,
+        isBelowSm,
+        isInstalledApp,
+        allowResetChat,
+        appId,
+        handleFeedback,
+        currentChatInstanceRef,
+        theme,
+        clearChatList,
+        setClearChatList,
+        isResponding,
+        setIsResponding,
+        currentConversationInputs,
+        setCurrentConversationInputs,
+        allInputsHidden,
+        initUserVariables,
+      }}
+    >
+      {supportsConnections ? (
+        <WebAppConnectionsProvider
+          address={address}
+          conversationId={currentConversationId || undefined}
+          selectionSession={conversationSession}
+        >
+          {chat}
+        </WebAppConnectionsProvider>
+      ) : (
+        chat
+      )}
+    </ContextSelectorProvider>
+  )
 }
 
 const EmbeddedChatbot = () => {
-  const [initialized, setInitialized] = useState(false)
-  const [appUnavailable, setAppUnavailable] = useState<boolean>(false)
-  const [isUnknownReason, setIsUnknownReason] = useState<boolean>(false)
-
-  useAsyncEffect(async () => {
-    if (!initialized) {
-      try {
-        await checkOrSetAccessToken()
-      }
-      catch (e: any) {
-        if (e.status === 404) {
-          setAppUnavailable(true)
-        }
-        else {
-          setIsUnknownReason(true)
-          setAppUnavailable(true)
-        }
-      }
-      setInitialized(true)
-    }
-  }, [])
-
-  if (!initialized)
-    return null
-
-  if (appUnavailable)
-    return <AppUnavailable isUnknownReason={isUnknownReason} />
-
   return <EmbeddedChatbotWrapper />
 }
 

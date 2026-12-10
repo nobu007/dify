@@ -1,127 +1,214 @@
 'use client'
-import type { FC, SVGProps } from 'react'
-import React, { useState } from 'react'
-import useSWR from 'swr'
-import Link from 'next/link'
-import { usePathname } from 'next/navigation'
-import { useDebounce } from 'ahooks'
-import { omit } from 'lodash-es'
-import dayjs from 'dayjs'
-import { basePath } from '@/utils/var'
-import { Trans, useTranslation } from 'react-i18next'
-import List from './list'
-import Filter, { TIME_PERIOD_MAPPING } from './filter'
-import Pagination from '@/app/components/base/pagination'
-import Loading from '@/app/components/base/loading'
-import { fetchChatConversations, fetchCompletionConversations } from '@/service/log'
+
+import type { AppDetailWithSite } from '@dify/contracts/api/console/apps/types.gen'
+import type { QueryParam } from './log-filters'
+import { useTimeout } from '@langgenius/dify-ui/use-timeout'
+import { skipToken, useQuery } from '@tanstack/react-query'
+import { useAtomValue } from 'jotai'
+import { parseAsInteger, useQueryState } from 'nuqs'
+import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import {
+  Pagination,
+  PaginationContent,
+  PaginationNavigation,
+  PaginationNext,
+  PaginationPageJump,
+  PaginationPageList,
+  PaginationPageSize,
+  PaginationPrevious,
+} from '@/app/components/base/pagination'
 import { APP_PAGE_LIMIT } from '@/config'
-import type { App, AppMode } from '@/types/app'
-export type ILogsProps = {
-  appDetail: App
+import { useDocLink } from '@/context/i18n'
+import { isCurrentWorkspaceManagerAtom } from '@/context/workspace-state'
+import { useLogExportDownloadErrorNotice } from '@/features/log-export/use-log-export'
+import { useCloudSandboxPlanStatus } from '@/features/logs/filters/cloud-sandbox-retention'
+import { useLogIdentityOptions } from '@/features/logs/filters/log-identity'
+import { resolveLogTimePeriod } from '@/features/logs/filters/log-time-range'
+import { useDisplayTimezone } from '@/hooks/use-display-timezone'
+import { consoleQuery } from '@/service/console'
+import { keepPreviousDataForKey } from '@/service/query-placeholder'
+import PageTitle from '../log-annotation/page-title'
+import { ConversationLogExportDialog } from './conversation-log-export-dialog'
+import Filter from './filter'
+import List from './list'
+import { buildAppLogQuery, defaultLogQueryParams, logsStateCache } from './list-query'
+import { getLogIdentities, useLogFilterOptions } from './log-filters'
+import { RetentionUpgradeNotice } from './retention-upgrade-notice'
+
+type ILogsProps = {
+  appDetail: AppDetailWithSite
 }
 
-export type QueryParam = {
-  period: string
-  annotation_status?: string
-  keyword?: string
-  sort_by?: string
-}
+const Logs = ({ appDetail }: ILogsProps) => {
+  const { t, ready } = useTranslation(['appLog', 'common'], { useSuspense: false })
+  useLogExportDownloadErrorNotice()
+  const docLink = useDocLink()
+  const [pageParam, setPageParam] = useQueryState('page', parseAsInteger)
+  const page = Math.max(pageParam ?? 1, 1)
+  const cloudSandboxPlanState = useCloudSandboxPlanStatus()
+  const filterOptions = useLogFilterOptions(appDetail.id, cloudSandboxPlanState)
+  const timezone = useDisplayTimezone()
+  const canExportLogs = useAtomValue(isCurrentWorkspaceManagerAtom)
+  const cachedState = logsStateCache.get(appDetail.id)
+  const [queryParams, setQueryParams] = useState<QueryParam>(
+    cachedState?.queryParams ?? defaultLogQueryParams,
+  )
+  const [appliedQueryParams, setAppliedQueryParams] = useState(queryParams)
+  const [limit, setLimit] = useState(cachedState?.limit ?? APP_PAGE_LIMIT)
 
-const ThreeDotsIcon = ({ className }: SVGProps<SVGElement>) => {
-  return <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" className={className ?? ''}>
-    <path d="M5 6.5V5M8.93934 7.56066L10 6.5M10.0103 11.5H11.5103" stroke="#374151" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-}
+  const pageParamRef = useRef(pageParam)
+  useEffect(() => {
+    pageParamRef.current = pageParam
+  }, [pageParam])
+  const applyQueryParamsTimeout = useTimeout()
 
-const EmptyElement: FC<{ appUrl: string }> = ({ appUrl }) => {
-  const { t } = useTranslation()
-  const pathname = usePathname()
-  const pathSegments = pathname.split('/')
-  pathSegments.pop()
-  return <div className='flex h-full items-center justify-center'>
-    <div className='box-border h-fit w-[560px] rounded-2xl bg-background-section-burn px-5 py-4'>
-      <span className='system-md-semibold text-text-secondary'>{t('appLog.table.empty.element.title')}<ThreeDotsIcon className='relative -left-1.5 -top-3 inline' /></span>
-      <div className='system-sm-regular mt-2 text-text-tertiary'>
-        <Trans
-          i18nKey="appLog.table.empty.element.content"
-          components={{ shareLink: <Link href={`${pathSegments.join('/')}/overview`} className='text-util-colors-blue-blue-600' />, testLink: <Link href={appUrl} className='text-util-colors-blue-blue-600' target='_blank' rel='noopener noreferrer' /> }}
-        />
-      </div>
-    </div>
-  </div>
-}
-
-const Logs: FC<ILogsProps> = ({ appDetail }) => {
-  const { t } = useTranslation()
-  const [queryParams, setQueryParams] = useState<QueryParam>({
-    period: '2',
-    annotation_status: 'all',
-    sort_by: '-created_at',
-  })
-  const [currPage, setCurrPage] = React.useState<number>(0)
-  const [limit, setLimit] = React.useState<number>(APP_PAGE_LIMIT)
-  const debouncedQueryParams = useDebounce(queryParams, { wait: 500 })
-
-  // Get the app type first
+  const effectiveQueryParams = {
+    ...queryParams,
+    period: resolveLogTimePeriod(queryParams.period, cloudSandboxPlanState),
+  }
+  const requestQueryParams = {
+    ...appliedQueryParams,
+    period: resolveLogTimePeriod(appliedQueryParams.period, cloudSandboxPlanState),
+  }
   const isChatMode = appDetail.mode !== 'completion'
 
-  const query = {
-    page: currPage + 1,
-    limit,
-    ...((debouncedQueryParams.period !== '9')
-      ? {
-        start: dayjs().subtract(TIME_PERIOD_MAPPING[debouncedQueryParams.period].value, 'day').startOf('day').format('YYYY-MM-DD HH:mm'),
-        end: dayjs().endOf('day').format('YYYY-MM-DD HH:mm'),
-      }
-      : {}),
-    ...(isChatMode ? { sort_by: debouncedQueryParams.sort_by } : {}),
-    ...omit(debouncedQueryParams, ['period']),
-  }
-
-  const getWebAppType = (appType: AppMode) => {
-    if (appType !== 'completion' && appType !== 'workflow')
-      return 'chat'
-    return appType
-  }
+  const query = timezone
+    ? buildAppLogQuery({
+        requestQueryParams,
+        page,
+        limit,
+        planState: cloudSandboxPlanState,
+        timezone,
+        isChatMode,
+      })
+    : undefined
 
   // When the details are obtained, proceed to the next request
-  const { data: chatConversations, mutate: mutateChatList } = useSWR(() => isChatMode
-    ? {
-      url: `/apps/${appDetail.id}/chat-conversations`,
-      params: query,
-    }
-    : null, fetchChatConversations)
+  const {
+    data: chatConversations,
+    isPlaceholderData: isChatPlaceholderData,
+    refetch: mutateChatList,
+  } = useQuery(
+    consoleQuery.apps.byAppId.chatConversations.get.queryOptions({
+      input: isChatMode && query ? { params: { app_id: appDetail.id }, query } : skipToken,
+      placeholderData: keepPreviousDataForKey(
+        consoleQuery.apps.byAppId.chatConversations.get.key({
+          input: { params: { app_id: appDetail.id } },
+          type: 'query',
+        }),
+      ),
+    }),
+  )
 
-  const { data: completionConversations, mutate: mutateCompletionList } = useSWR(() => !isChatMode
-    ? {
-      url: `/apps/${appDetail.id}/completion-conversations`,
-      params: query,
-    }
-    : null, fetchCompletionConversations)
+  const {
+    data: completionConversations,
+    isPlaceholderData: isCompletionPlaceholderData,
+    refetch: mutateCompletionList,
+  } = useQuery(
+    consoleQuery.apps.byAppId.completionConversations.get.queryOptions({
+      input: !isChatMode && query ? { params: { app_id: appDetail.id }, query } : skipToken,
+      placeholderData: keepPreviousDataForKey(
+        consoleQuery.apps.byAppId.completionConversations.get.key({
+          input: { params: { app_id: appDetail.id } },
+          type: 'query',
+        }),
+      ),
+    }),
+  )
 
-  const total = isChatMode ? chatConversations?.total : completionConversations?.total
+  const logs = isChatMode ? chatConversations : completionConversations
+  const isLogsPlaceholderData = isChatMode ? isChatPlaceholderData : isCompletionPlaceholderData
+  const {
+    options: identityOptions,
+    snapshot: identityOptionsBeforeFilter,
+    captureSnapshotIfUnfiltered,
+  } = useLogIdentityOptions({
+    listedIdentities: getLogIdentities(logs?.data ?? []),
+    hasSelectedIdentities: Boolean(
+      queryParams.identities?.length || requestQueryParams.identities?.length,
+    ),
+    isPlaceholderData: isLogsPlaceholderData,
+    initialSnapshot: cachedState?.identityOptionsBeforeFilter ?? [],
+  })
+  useEffect(() => {
+    logsStateCache.set(appDetail.id, { queryParams, limit, identityOptionsBeforeFilter })
+  }, [appDetail.id, queryParams, limit, identityOptionsBeforeFilter])
+  const total = logs?.total
+  const totalPages = total ? Math.max(Math.ceil(total / limit), 1) : 1
+
+  const handleQueryParamsChange = (next: QueryParam) => {
+    captureSnapshotIfUnfiltered(Boolean(next.identities?.length))
+    setQueryParams(next)
+    applyQueryParamsTimeout.start(500, () => {
+      setAppliedQueryParams(next)
+      if (pageParamRef.current !== null) void setPageParam(null)
+    })
+  }
+
+  if (!ready) return null
 
   return (
-    <div className='flex h-full grow flex-col'>
-      <p className='system-sm-regular shrink-0 text-text-tertiary'>{t('appLog.description')}</p>
-      <div className='flex max-h-[calc(100%-16px)] flex-1 grow flex-col py-4'>
-        <Filter isChatMode={isChatMode} appId={appDetail.id} queryParams={queryParams} setQueryParams={setQueryParams} />
-        {total === undefined
-          ? <Loading type='app' />
-          : total > 0
-            ? <List logs={isChatMode ? chatConversations : completionConversations} appDetail={appDetail} onRefresh={isChatMode ? mutateChatList : mutateCompletionList} />
-            : <EmptyElement appUrl={`${appDetail.site.app_base_url}${basePath}/${getWebAppType(appDetail.mode)}/${appDetail.site.access_token}`} />
-        }
+    <div className="flex h-full grow flex-col">
+      <PageTitle
+        title={t(($) => $.title, { ns: 'appLog' })}
+        description={t(($) => $.description, { ns: 'appLog' })}
+        learnMoreHref={docLink('/use-dify/monitor/logs')}
+        learnMoreLabel={t(($) => $['operation.learnMore'], { ns: 'common' })}
+      />
+      <div className="flex min-h-0 flex-1 grow flex-col py-4">
+        <div className="mb-2 flex flex-row flex-wrap items-center gap-2">
+          {timezone && (
+            <Filter
+              isChatMode={isChatMode}
+              appId={appDetail.id}
+              filterOptions={filterOptions}
+              queryParams={effectiveQueryParams}
+              timezone={timezone}
+              setQueryParams={handleQueryParamsChange}
+              identityOptions={identityOptions}
+            />
+          )}
+          {canExportLogs && timezone && (
+            <div className="ms-auto shrink-0">
+              <ConversationLogExportDialog
+                appId={appDetail.id}
+                appName={appDetail.name}
+                appMode={appDetail.mode}
+                currentQueryParams={effectiveQueryParams}
+                filterOptions={filterOptions}
+                identityOptions={identityOptions}
+                planState={cloudSandboxPlanState}
+                timezone={timezone}
+              />
+            </div>
+          )}
+        </div>
+        <RetentionUpgradeNotice />
+        <List
+          logs={logs}
+          appDetail={appDetail}
+          isPlaceholderData={isChatMode ? isChatPlaceholderData : isCompletionPlaceholderData}
+          onRefresh={isChatMode ? mutateChatList : mutateCompletionList}
+        />
         {/* Show Pagination only if the total is more than the limit */}
-        {(total && total > APP_PAGE_LIMIT)
-          ? <Pagination
-            current={currPage}
-            onChange={setCurrPage}
-            total={total}
-            limit={limit}
-            onLimitChange={setLimit}
-          />
-          : null}
+        {total !== undefined && total > APP_PAGE_LIMIT ? (
+          <Pagination
+            page={page}
+            totalPages={totalPages}
+            onPageChange={(nextPage) => void setPageParam(nextPage === 1 ? null : nextPage)}
+          >
+            <PaginationContent>
+              <PaginationNavigation>
+                <PaginationPrevious />
+                <PaginationPageJump />
+                <PaginationNext />
+              </PaginationNavigation>
+              <PaginationPageList />
+              <PaginationPageSize value={limit} options={[10, 25, 50]} onValueChange={setLimit} />
+            </PaginationContent>
+          </Pagination>
+        ) : null}
       </div>
     </div>
   )

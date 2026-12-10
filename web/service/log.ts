@@ -1,80 +1,68 @@
-import type { Fetcher } from 'swr'
-import { get, post } from './base'
-import type {
-  AgentLogDetailRequest,
-  AgentLogDetailResponse,
-  AnnotationsCountResponse,
-  ChatConversationFullDetailResponse,
-  ChatConversationsRequest,
-  ChatConversationsResponse,
-  ChatMessagesRequest,
-  ChatMessagesResponse,
-  CompletionConversationFullDetailResponse,
-  CompletionConversationsRequest,
-  CompletionConversationsResponse,
-  ConversationListResponse,
-  LogMessageAnnotationsRequest,
-  LogMessageAnnotationsResponse,
-  LogMessageFeedbacksRequest,
-  LogMessageFeedbacksResponse,
-  WorkflowLogsResponse,
-  WorkflowRunDetailResponse,
-} from '@/models/log'
+import type { WorkflowRunDetailResponse } from '@/models/log'
 import type { NodeTracingListResponse } from '@/types/workflow'
+import { consoleClient } from './console'
 
-export const fetchConversationList: Fetcher<ConversationListResponse, { name: string; appId: string; params?: Record<string, any> }> = ({ appId, params }) => {
-  return get<ConversationListResponse>(`/console/api/apps/${appId}/messages`, params)
+// The app, knowledge pipeline or snippet that owns a workflow run. An `EditorResource` fits.
+export type WorkflowRunOwner =
+  | Readonly<{ kind: 'app'; appId: string }>
+  | Readonly<{ kind: 'knowledge-pipeline'; pipelineId: string }>
+  | Readonly<{ kind: 'snippet'; snippetId: string }>
+
+export const getRunOwnerId = (owner: WorkflowRunOwner): string => {
+  switch (owner.kind) {
+    case 'app':
+      return owner.appId
+    case 'knowledge-pipeline':
+      return owner.pipelineId
+    case 'snippet':
+      return owner.snippetId
+  }
 }
 
-// (Text Generation Application) Session List
-export const fetchCompletionConversations: Fetcher<CompletionConversationsResponse, { url: string; params?: CompletionConversationsRequest }> = ({ url, params }) => {
-  return get<CompletionConversationsResponse>(url, { params })
+const getRunDetail = (owner: WorkflowRunOwner, runId: string) => {
+  switch (owner.kind) {
+    case 'app':
+      return consoleClient.apps.byAppId.workflowRuns.byRunId.get({
+        params: { app_id: owner.appId, run_id: runId },
+      })
+    case 'knowledge-pipeline':
+      return consoleClient.rag.pipelines.byPipelineId.workflowRuns.byRunId.get({
+        params: { pipeline_id: owner.pipelineId, run_id: runId },
+      })
+    case 'snippet':
+      return consoleClient.snippets.bySnippetId.workflowRuns.byRunId.get({
+        params: { snippet_id: owner.snippetId, run_id: runId },
+      })
+  }
 }
 
-// (Text Generation Application) Session Detail
-export const fetchCompletionConversationDetail: Fetcher<CompletionConversationFullDetailResponse, { url: string }> = ({ url }) => {
-  return get<CompletionConversationFullDetailResponse>(url, {})
+const getNodeExecutions = (owner: WorkflowRunOwner, runId: string) => {
+  switch (owner.kind) {
+    case 'app':
+      return consoleClient.apps.byAppId.workflowRuns.byRunId.nodeExecutions.get({
+        params: { app_id: owner.appId, run_id: runId },
+      })
+    case 'knowledge-pipeline':
+      return consoleClient.rag.pipelines.byPipelineId.workflowRuns.byRunId.nodeExecutions.get({
+        params: { pipeline_id: owner.pipelineId, run_id: runId },
+      })
+    case 'snippet':
+      return consoleClient.snippets.bySnippetId.workflowRuns.byRunId.nodeExecutions.get({
+        params: { snippet_id: owner.snippetId, run_id: runId },
+      })
+  }
 }
 
-// (Chat Application) Session List
-export const fetchChatConversations: Fetcher<ChatConversationsResponse, { url: string; params?: ChatConversationsRequest }> = ({ url, params }) => {
-  return get<ChatConversationsResponse>(url, { params })
-}
+export const fetchRunDetail = (
+  owner: WorkflowRunOwner,
+  runId: string,
+): Promise<WorkflowRunDetailResponse> =>
+  // The generated response schemas leave out fields the run panel reads, so keep the hand-written type.
+  getRunDetail(owner, runId) as Promise<unknown> as Promise<WorkflowRunDetailResponse>
 
-// (Chat Application) Session Detail
-export const fetchChatConversationDetail: Fetcher<ChatConversationFullDetailResponse, { url: string }> = ({ url }) => {
-  return get<ChatConversationFullDetailResponse>(url, {})
-}
-
-// (Chat Application) Message list in one session
-export const fetchChatMessages: Fetcher<ChatMessagesResponse, { url: string; params: ChatMessagesRequest }> = ({ url, params }) => {
-  return get<ChatMessagesResponse>(url, { params })
-}
-
-export const updateLogMessageFeedbacks: Fetcher<LogMessageFeedbacksResponse, { url: string; body: LogMessageFeedbacksRequest }> = ({ url, body }) => {
-  return post<LogMessageFeedbacksResponse>(url, { body })
-}
-
-export const updateLogMessageAnnotations: Fetcher<LogMessageAnnotationsResponse, { url: string; body: LogMessageAnnotationsRequest }> = ({ url, body }) => {
-  return post<LogMessageAnnotationsResponse>(url, { body })
-}
-
-export const fetchAnnotationsCount: Fetcher<AnnotationsCountResponse, { url: string }> = ({ url }) => {
-  return get<AnnotationsCountResponse>(url)
-}
-
-export const fetchWorkflowLogs: Fetcher<WorkflowLogsResponse, { url: string; params: Record<string, any> }> = ({ url, params }) => {
-  return get<WorkflowLogsResponse>(url, { params })
-}
-
-export const fetchRunDetail = ({ appID, runID }: { appID: string; runID: string }) => {
-  return get<WorkflowRunDetailResponse>(`/apps/${appID}/workflow-runs/${runID}`)
-}
-
-export const fetchTracingList: Fetcher<NodeTracingListResponse, { url: string }> = ({ url }) => {
-  return get<NodeTracingListResponse>(url)
-}
-
-export const fetchAgentLogDetail = ({ appID, params }: { appID: string; params: AgentLogDetailRequest }) => {
-  return get<AgentLogDetailResponse>(`/apps/${appID}/agent/logs`, { params })
-}
+export const fetchTracingList = (
+  owner: WorkflowRunOwner,
+  runId: string,
+): Promise<NodeTracingListResponse> =>
+  // The generated response schemas leave out fields the run panel reads, so keep the hand-written type.
+  getNodeExecutions(owner, runId) as Promise<unknown> as Promise<NodeTracingListResponse>
