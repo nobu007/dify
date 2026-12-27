@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "long_term": {
+    "summary": "owner目的が未定義のため実行可能なWorkなし。AUTOMATION.mdのfleet運用対象外宣言を待機根拠とし、解除条件を維持する",
+    "source": "docs/GOAL_LONG_TERM.md",
+    "source_hash": "git-blob:a0ccf5db9b7dd710f6fe02c9e069fdae2e8d952f",
+    "updated_at": "2026-12-27"
+  },
+  "short_term": {
+    "summary": "Active Goal none。ownerがfork固有の目的を指示するまで通常開発を開始しない",
+    "source": "AUTOMATION.md",
+    "source_hash": "git-blob:1d84593946ff5d62e10366a83c2924e09d523c88",
+    "updated_at": "2026-12-27",
+    "status": "blocked"
+  },
+  "verified_at": "2026-12-27T09:04:01+09:00"
+}
